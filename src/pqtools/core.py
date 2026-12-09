@@ -28,6 +28,9 @@ from typing import Any
 
 MAX_BYTES = 10 * 1024 * 1024
 NODE_TIMEOUT_SECONDS = 30
+# How long a timed-out call waits for the I/O threads its kill just woke,
+# before closing pipes under any that are still blocked.
+_ABANDON_GRACE_SECONDS = 2.0
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CREDENTIAL_NAME = re.compile(r"(?i)^(password|token|secret)$")
 _FILE_SUFFIXES = (".pq", ".m", ".pqm")
@@ -632,6 +635,7 @@ def _run_process_bounded(
             threads.append(threading.Thread(target=write, daemon=True))
         for thread in threads:
             thread.start()
+        group_killed = False
         try:
             process.wait(timeout=timeout)
         except BaseException:
@@ -640,16 +644,37 @@ def _run_process_bounded(
             # leaving it running would make the joins below wait out the
             # whole deadline.
             _kill_process_tree(process)
+            group_killed = True
             process.wait()
             raise
         finally:
             for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
-            if any(thread.is_alive() for thread in threads):
+            timed_out = any(thread.is_alive() for thread in threads)
+            if timed_out and not group_killed:
                 # Kill the whole group even when the child itself already
                 # exited: the usual reason a pipe is still open here is a
-                # grandchild that inherited it.
+                # grandchild that inherited it. Not a second time, though:
+                # once the first kill has emptied the group, the child's pid
+                # is free and may already name an unrelated process.
                 _kill_process_tree(process)
+            if timed_out:
+                # Let the threads the kill just woke finish on their own
+                # before any pipe is closed under them. A reader woken with
+                # data in hand loops back for one more read; if its
+                # descriptor is closed in between, it can enter `read()` on
+                # the same NUMBER after the OS has handed that number to the
+                # next call's pipe, and swallow that call's output - seen as
+                # a parse that got empty stdout from a child that exited 0,
+                # in a full parallel run with the timeout tests in the same
+                # worker. Only a thread still blocked after this (a
+                # grandchild that left the group holds the pipe) needs the
+                # close below, and a thread blocked inside `read()` keeps
+                # the old pipe, not the number.
+                grace = time.monotonic() + _ABANDON_GRACE_SECONDS
+                for thread in threads:
+                    thread.join(max(0.0, grace - time.monotonic()))
+            if any(thread.is_alive() for thread in threads):
                 # Close all three pipes through their raw FileIO, never by
                 # integer. `os.close(stream.fileno())` unblocked a thread
                 # stuck on a pipe a grandchild kept open, but it bypassed the
@@ -680,6 +705,7 @@ def _run_process_bounded(
                 for stream in streams:
                     with contextlib.suppress(OSError, ValueError):
                         getattr(stream, "raw", stream).close()
+            if timed_out:
                 raise subprocess.TimeoutExpired(command, timeout)
         if exceeded.is_set():
             raise _ProcessOutputLimit

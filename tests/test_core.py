@@ -540,6 +540,38 @@ def test_process_timeout_survives_grandchild_holding_stdout():
 
 
 @pytest.mark.skipif(
+    os.name == "nt",
+    reason="POSIX-only: a process-group kill is what frees the threads",
+)
+def test_a_timed_out_call_leaves_no_io_thread_running_when_it_returns():
+    """Pipes are closed by their owner once its threads are done, not under them.
+
+    Killing the group wakes the reader that a grandchild had pinned, and a
+    reader woken with data in hand loops back for one more `read()`. When
+    the teardown closed the pipes straight after the kill, that read could
+    land on the same descriptor NUMBER after the OS had handed it to the next
+    call's stdout pipe, swallowing that call's output: a Node parse in the
+    full suite got empty stdout from a child that exited 0. Waiting for the
+    woken threads first means nothing is ever closed under a live one.
+
+    Positive control: with `_ABANDON_GRACE_SECONDS` set to 0 (the old
+    teardown), threads are still alive when the call returns.
+    """
+    before = set(threading.enumerate())
+    command = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "sys.stdout.write('parent done')",
+    ]
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_process_bounded(command, b"x" * 1024, 1)
+    alive = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+    assert not alive, [t.name for t in alive]
+
+
+@pytest.mark.skipif(
     not Path("/dev/fd").exists(), reason="/dev/fd not available on this platform"
 )
 def test_process_timeout_closes_abandoned_pipe_fds():

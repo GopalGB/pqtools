@@ -46,6 +46,9 @@ which was tagged but never published, plus:
 - **A timed-out Node call left its pipe threads blocked on Linux** for as long
   as any process the child spawned stayed alive. The child now leads its own
   process group, and a timeout or Ctrl-C kills the group.
+  The threads that kill wakes are now waited for before any pipe is closed,
+  so a woken reader can no longer read a later call's output through a
+  reused descriptor number.
 - Two tests that failed only on GitHub's Linux runners (a fixture repository
   with no git identity; the thread leak above). They are what stopped the
   0.10.0 release job.
