@@ -156,6 +156,10 @@ def test_repeated_edits_keep_every_earlier_backup(tmp_path: Path) -> None:
     os.name == "nt",
     reason="POSIX directory permissions; chmod 0o500 does not deny creation on Windows",
 )
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root ignores the permission bits, so the backup succeeds and nothing fails",
+)
 @_WRITE
 def test_a_failed_backup_leaves_the_container_unmodified(
     tmp_path: Path, argv: list[str], capsys: pytest.CaptureFixture[str]

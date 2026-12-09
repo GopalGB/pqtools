@@ -11,8 +11,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import threading
@@ -505,6 +507,30 @@ def _newline(source: str) -> str:
     return "\r\n" if "\r\n" in source else "\n"
 
 
+def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+    """Kill `process` and, on POSIX, every process left in its group.
+
+    Closing a pipe in this process does not wake a thread blocked in `read()`
+    or `write()` on it under Linux - the in-flight syscall holds its own
+    reference to the open file, so it waits for EOF or for room in the pipe
+    (macOS does wake it, which is why this went unnoticed there). EOF arrives
+    only when every holder of the other end has gone, and a grandchild that
+    inherited the child's stdio is one such holder. Killing the group is what
+    actually releases those threads. A grandchild that started a session of
+    its own escapes the group; the raw-close in the caller remains the
+    backstop for that case.
+    """
+    if sys.platform != "win32":
+        # The group id is the child's pid (`process_group=0`). The kernel
+        # keeps that id reserved while any member of the group is alive, and
+        # a live member is the only reason to get here after the child was
+        # reaped - so this does not reach an unrelated process group.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    if process.poll() is None:
+        process.kill()
+
+
 def _run_process_bounded(
     command: list[str], input_data: bytes | None, timeout: int
 ) -> subprocess.CompletedProcess[bytes]:
@@ -519,11 +545,16 @@ def _run_process_bounded(
     failed child must know that the tail may be missing.
     """
     deadline = time.monotonic() + timeout
+    # POSIX: the child leads a process group of its own, so a timeout can take
+    # down everything it spawned - see `_kill_process_tree`. Windows has no
+    # process groups in this sense and keeps the default.
+    group: dict[str, Any] = {} if sys.platform == "win32" else {"process_group": 0}
     with subprocess.Popen(
         command,
         stdin=subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        **group,
     ) as process:
         buffers = [bytearray(), bytearray()]
         exceeded = threading.Event()
@@ -558,13 +589,17 @@ def _run_process_bounded(
             def write() -> None:
                 try:
                     stdin.write(input_payload)
-                except OSError as error:
+                except (OSError, ValueError) as error:
                     # EPIPE: the child closed stdin early and has only part
                     # of the payload. EBADF: the descriptor was closed under
-                    # this thread. Either way the child did not get the
-                    # document, and `BrokenPipeError` alone let EBADF escape
-                    # to threading's excepthook unrecorded, so the call
-                    # returned a clean run of a child that had read nothing.
+                    # this thread. ValueError: the timeout path closed the
+                    # stream through its raw FileIO before this write began,
+                    # which on Linux is now reachable because killing the
+                    # process group actually wakes this thread. Every case
+                    # means the child did not get the document, and an
+                    # unrecorded one escaped to threading's excepthook, so
+                    # the call returned a clean run of a child that had read
+                    # nothing.
                     write_failure.append(error)
                 finally:
                     # NOT recorded, deliberately. When the timeout path below
@@ -584,16 +619,22 @@ def _run_process_bounded(
             thread.start()
         try:
             process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        except BaseException:
+            # A timeout, but also Ctrl-C: the child is in its own process
+            # group, so the terminal's SIGINT no longer reaches it, and
+            # leaving it running would make the joins below wait out the
+            # whole deadline.
+            _kill_process_tree(process)
             process.wait()
             raise
         finally:
             for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
             if any(thread.is_alive() for thread in threads):
-                if process.poll() is None:
-                    process.kill()
+                # Kill the whole group even when the child itself already
+                # exited: the usual reason a pipe is still open here is a
+                # grandchild that inherited it.
+                _kill_process_tree(process)
                 # Close all three pipes through their raw FileIO, never by
                 # integer. `os.close(stream.fileno())` unblocked a thread
                 # stuck on a pipe a grandchild kept open, but it bypassed the

@@ -1030,6 +1030,14 @@ def _git_env() -> dict[str, str]:
         **{k: v for k, v in os.environ.items() if k not in _GIT_LEAKS},
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
+        # With the global config gone, a repo that did not come through
+        # `_repo` has no identity, and `git commit` then works only where git
+        # can guess one from the hostname - true on a laptop, false on a
+        # GitHub runner, which is exactly how the v0.10.0 release job failed.
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
 
 
