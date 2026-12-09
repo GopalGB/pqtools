@@ -1,0 +1,15 @@
+{
+  "name": "pqtools",
+  "description": "Power Query M tools for Claude Code: run, lint and format M locally, and read .pbix/.xlsx queries.",
+  "owner": {
+    "name": "Gopal Bagaswar",
+    "url": "https://github.com/GopalGB"
+  },
+  "plugins": [
+    {
+      "name": "pqtools",
+      "source": "./plugins/pqtools",
+      "description": "Run, lint and format Power Query M (Power BI, Excel, Fabric) without Power BI - an MCP server plus a skill that teaches Claude to write M that actually runs."
+    }
+  ]
+}

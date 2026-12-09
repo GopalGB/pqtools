@@ -1408,6 +1408,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "diff",
         ],
         help=(
+            "mcp: serve pqtools to AI agents over the Model Context Protocol "
+            "(see `pq mcp --help`). "
             "show: print a member's raw M source without evaluating it. "
             "explain NAME: report whether pqtools implements NAME, or why "
             "it refuses it. diff A B: unified diff of two files' FORMATTED "
@@ -1516,6 +1518,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    if tokens[:1] == ["mcp"]:
+        # `pq mcp` / `pqtools mcp` / `uvx pqtools mcp`: the MCP server has a
+        # parser of its own, and its flags (--root, --allow-net) mean
+        # something different there, so it never reaches this one.
+        from .mcp_server import main as serve_mcp
+
+        return serve_mcp(tokens[1:])
     parser = _build_parser()
     args, extra = parser.parse_known_args(argv)
     if any(item.startswith("-") for item in extra):

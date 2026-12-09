@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.GopalGB/pqtools",
+  "title": "pqtools - Power Query M",
+  "description": "Run, lint and format Power Query M (Power BI, Excel, Fabric) locally - no Power BI needed.",
+  "version": "0.11.0",
+  "repository": {
+    "url": "https://github.com/GopalGB/pqtools",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "pqtools",
+      "version": "0.11.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# Support matrix - pqtools 0.10.0
+# Support matrix - pqtools 0.11.0
 
 **This file is the authoritative current statement of what pqtools supports.**
 Where any other document disagrees with it, this one is right and the other is
