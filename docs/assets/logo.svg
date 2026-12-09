@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t">
+  <title id="t">pqtools</title>
+  <rect width="512" height="512" rx="112" fill="#0b1f4b"/>
+  <path d="M148 150V362" stroke="#ffffff" stroke-opacity=".35" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="148" cy="150" r="30" fill="#ffffff"/>
+  <rect x="200" y="124" width="196" height="52" rx="26" fill="#ffffff"/>
+  <circle cx="148" cy="256" r="30" fill="#ffffff"/>
+  <rect x="200" y="230" width="140" height="52" rx="26" fill="#ffffff"/>
+  <circle cx="148" cy="362" r="30" fill="#e0115f"/>
+  <rect x="200" y="336" width="196" height="52" rx="26" fill="#e0115f"/>
+</svg>

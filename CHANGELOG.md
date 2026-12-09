@@ -32,6 +32,10 @@ which was tagged but never published, plus:
 - A `pqtools` command (the same as `pq`) so `uvx pqtools ...` works without
   `--from`, and `python -m pqtools`.
 - New failure code `M_MCP_ARGUMENTS`, with a `pq explain` entry.
+- A project website in `docs/` for GitHub Pages, whose coverage figures,
+  version, FAQ data and demo tables are checked against the code by
+  `tests/test_landing_page.py`; a logo, a plugin icon and a social preview
+  image.
 
 ### Fixed
 
