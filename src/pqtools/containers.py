@@ -395,6 +395,13 @@ class ParsedSection:
         to the matching top-level semicolon.
         """
         tokens: list[dict[str, Any]] = self.parsed["tokens"]
+        # `core._bridge` strips a leading BOM before the parser sees the text,
+        # so every token offset is relative to the BOM-less source. Slicing
+        # the original with them shifted each member one character: on a
+        # Power Query SDK connector (every one of which starts with a BOM)
+        # `pq list` named members that `pq show/eval --member` then could
+        # not parse.
+        text = self.source.removeprefix("﻿")
         members: dict[str, str] = {}
         depth = 0
         for index, token in enumerate(tokens):
@@ -412,7 +419,7 @@ class ParsedSection:
                 start = int(token["start"])
                 end = _member_end(tokens, index)
                 name = core.unquote_identifier(str(tokens[index + 1]["text"]))
-                members[name] = self.source[start:end]
+                members[name] = text[start:end]
         return members
 
 

@@ -1,6 +1,7 @@
 import base64
 import codecs
 import io
+import json
 import os
 import struct
 import zipfile
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from pqtools import containers
+from pqtools import cli, containers
 from pqtools.containers import (
     ContainerError,
     QuerySection,
@@ -810,3 +811,32 @@ def test_utf16_write_changes_only_the_datamashup_member(tmp_path: Path):
     assert before.namelist() == after.namelist()
     differing = [n for n in before.namelist() if before.read(n) != after.read(n)]
     assert differing == ["customXml/item1.xml"]
+
+
+# --- a leading BOM must not shift member boundaries -----------------------
+
+
+def test_split_shared_ignores_a_leading_bom() -> None:
+    # The parser never sees the BOM (core._bridge strips it), so its token
+    # offsets index the BOM-less text. Slicing the original with them cut
+    # every member one character short of its own semicolon.
+    section = "section S;\n\nshared A = 1 + 2;\n\nshared B = A * 10;\n"
+    assert split_shared("﻿" + section) == split_shared(section)
+    assert split_shared("﻿" + section)["B"] == "shared B = A * 10;"
+
+
+def test_every_listed_member_of_a_bom_connector_can_be_shown(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The end-to-end promise of `pq list`: each name it prints works as
+    # `--member NAME`. Every Power Query SDK connector starts with a BOM, and
+    # HelloWorld.pq is Microsoft's own sample of one.
+    connector = Path(__file__).parent / "fixtures" / "DataConnectors" / "HelloWorld.pq"
+    assert connector.read_bytes().startswith(codecs.BOM_UTF8)
+    assert cli.main(["list", str(connector), "--json"]) == 0
+    names = [r["name"] for r in json.loads(capsys.readouterr().out) if "name" in r]
+    assert names
+    for name in names:
+        assert cli.main(["show", str(connector), "--member", name]) == 0
+        shown = capsys.readouterr().out
+        assert shown.strip(), name
