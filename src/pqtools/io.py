@@ -21,6 +21,7 @@ where a query should be allowed to reach.
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -55,6 +56,42 @@ class IOPolicy:
     allow_private: bool = False
     hosts: frozenset[str] = field(default_factory=frozenset)
     timeout: float = 30.0
+    # Empty means unrestricted, which is right for the CLI: the person at the
+    # keyboard chose the query. An agent is different - the MODEL writes the
+    # query, and a prompt-injected one can ask for `~/.ssh/id_rsa` as easily
+    # as for `sales.csv` - so the MCP server always sets this.
+    file_roots: tuple[str, ...] = ()
+
+    def check_file(self, path: str | os.PathLike[str], *, what: str) -> None:
+        """Permit reading a local file or folder, or explain why not.
+
+        The path is resolved through every symlink and `..` first, so neither
+        can step outside a root. Checked before the path is even tested for
+        existence, so a refusal does not reveal whether something is there.
+        """
+        if not self.file_roots:
+            return
+        real = os.path.normcase(os.path.realpath(path))
+        for root in self.file_roots:
+            base = os.path.normcase(os.path.realpath(root))
+            try:
+                if os.path.commonpath([real, base]) == base:
+                    return
+            except ValueError:
+                # Different drives on Windows: certainly not inside.
+                continue
+        allowed = ", ".join(self.file_roots)
+        # Both remedies, because the commonest way to get here is a query
+        # carrying its author's `C:\Users\...` path, and for that the fix is
+        # to substitute the step, not to widen the roots.
+        raise IOBlockedError(
+            f"{what}: {os.fspath(path)} is outside the directories this "
+            f"evaluation may read ({allowed}). If the path came from the "
+            "machine that authored the query, substitute that step with a "
+            "local file instead (`bind` in pq_eval, --bind NAME=FILE in the "
+            "CLI); otherwise allow its folder with `pqtools-mcp --root DIR` "
+            "(or IOPolicy(file_roots=...))."
+        )
 
     def check_net(self, url: str, *, what: str) -> None:
         """Permit an HTTP(S) fetch, or explain which flag would."""

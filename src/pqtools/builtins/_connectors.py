@@ -99,6 +99,10 @@ def _file_contents(args: list[Any], ctx: _Ctx) -> Any:
     _arity("File.Contents", args, 1, 2)
     raw = _require_str(args[0])
     path = Path(raw).expanduser()
+    # `getattr`: a context built by hand may carry no policy, and local
+    # reads were unrestricted before `file_roots` existed.
+    if (policy := getattr(ctx, "io", None)) is not None:
+        policy.check_file(path, what="File.Contents")
     if not path.exists():
         # Real queries carry the authoring machine's absolute path
         # (C:\Users\...), which will not exist anywhere else. Naming --bind

@@ -29,6 +29,19 @@ match the entries.
 
 Counts, not a set: a second identical handler added to the same function is
 exactly the change a set would hide.
+
+Added with the MCP server, each read before it was pinned. `core.write` now
+also catches `ValueError` - and still RECORDS it in `write_failure`, which the
+AST cannot see: on Linux, killing the process group wakes a writer whose
+stream the timeout path already closed. `io.check_file` treats `ValueError`
+from `os.path.commonpath` (two Windows drives) as "not inside this root" and
+moves to the next one; it raises after the loop, so the gate fails closed.
+In `mcp_server.py`, every handler is the protocol's own error path, not a
+swallowed error: `_call` turns a failed tool into an `isError` result the
+model reads (three shapes), `handle` turns a bug into a JSON-RPC internal
+error rather than killing the session, `serve` answers unparseable input
+with a JSON-RPC parse error, `_run_cli` turns argparse's `SystemExit` into
+the exit code its callers check, and `_version` names a bare checkout.
 """
 
 from __future__ import annotations
@@ -87,11 +100,19 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("core.py", "check", "ParseError"): 1,
     ("core.py", "read", "(OSError, ValueError)"): 1,
     ("core.py", "unquote_identifier", "ParseError"): 1,
-    ("core.py", "write", "OSError"): 1,
+    ("core.py", "write", "(OSError, ValueError)"): 1,
     ("evaluate.py", "_eval_try", "EvalError"): 2,
     ("evaluate.py", "_field_specification_list", "UnsupportedError"): 1,
     ("fabric.py", "_validate_arrow", "StopIteration"): 1,
     ("io.py", "_reject_internal", "socket.gaierror"): 1,
+    ("io.py", "check_file", "ValueError"): 1,
+    ("mcp_server.py", "_call", "(OSError, UnicodeDecodeError, MQueryError)"): 1,
+    ("mcp_server.py", "_call", "RecursionError"): 1,
+    ("mcp_server.py", "_call", "ToolError"): 1,
+    ("mcp_server.py", "_run_cli", "SystemExit"): 1,
+    ("mcp_server.py", "_version", "PackageNotFoundError"): 1,
+    ("mcp_server.py", "handle", "Exception"): 1,
+    ("mcp_server.py", "serve", "ValueError"): 1,
 }
 
 

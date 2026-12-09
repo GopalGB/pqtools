@@ -301,14 +301,17 @@ FAILURE_HELP: dict[str, DiagnosticHelp] = {
         severity="",
     ),
     "M_IO_BLOCKED": DiagnosticHelp(
-        title="the query tried to reach the network or a database",
+        title="the query tried to reach something it was not allowed to",
         means=(
             "The query names a web address or a database, and reaching out is "
-            "off by default - the query decides the destination, not you."
+            "off by default - the query decides the destination, not you. "
+            "Under the MCP server it can also be a file outside the folders "
+            "the server was started with (--root)."
         ),
         fix=(
             "If you trust this query, re-run with --allow-net or --allow-db. "
-            "The message names the flag it needs."
+            "For a file, bind that step to a local copy, or start pqtools-mcp "
+            "with a --root that contains it. The message names what it needs."
         ),
         severity="",
     ),
@@ -319,6 +322,18 @@ FAILURE_HELP: dict[str, DiagnosticHelp] = {
             "UTF-8, or the operating system refused the read or write."
         ),
         fix="Check the path and its permissions. Nothing was changed.",
+        severity="",
+    ),
+    "M_MCP_ARGUMENTS": DiagnosticHelp(
+        title="an MCP tool was called with arguments it cannot use",
+        means=(
+            "A pqtools-mcp tool got a missing, extra or wrongly typed "
+            "argument - for example both `source` and `path`, or neither."
+        ),
+        fix=(
+            "Read the message: it names the argument and what the tool takes. "
+            "Correct the call and make it again."
+        ),
         severity="",
     ),
     "M_CONTAINER_ERROR": DiagnosticHelp(

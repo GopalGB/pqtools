@@ -114,6 +114,7 @@ Issues = "https://github.com/GopalGB/pqtools/issues"
 
 [project.scripts]
 pq = "pqtools.cli:main"
+pqtools-mcp = "pqtools.mcp_server:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

@@ -510,8 +510,12 @@ def _stat_row(path: Path, root: Path) -> dict[str, Any]:
     }
 
 
-def _folder_root(value: Any, what: str) -> Path:
+def _folder_root(value: Any, what: str, ctx: _Ctx) -> Path:
     root = Path(_require_str(value)).expanduser()
+    # Not `_policy(ctx)`: that refuses when no policy is present, and local
+    # reads were unrestricted before `file_roots` existed.
+    if (policy := getattr(ctx, "io", None)) is not None:
+        policy.check_file(root, what=what)
     if not root.exists():
         raise EvalError(
             f"{what}: no such folder: {root}. Real queries carry the author's "
@@ -525,7 +529,7 @@ def _folder_root(value: Any, what: str) -> Path:
 def _folder_files(args: list[Any], ctx: _Ctx) -> Any:
     """``Folder.Files(path)`` - every file beneath ``path``, recursively."""
     _arity("Folder.Files", args, 1, 2)
-    root = _folder_root(args[0], "Folder.Files")
+    root = _folder_root(args[0], "Folder.Files", ctx)
     return [
         _stat_row(child, root) for child in sorted(root.rglob("*")) if child.is_file()
     ]
@@ -534,7 +538,7 @@ def _folder_files(args: list[Any], ctx: _Ctx) -> Any:
 def _folder_contents(args: list[Any], ctx: _Ctx) -> Any:
     """``Folder.Contents(path)`` - the immediate children, files and folders."""
     _arity("Folder.Contents", args, 1, 2)
-    root = _folder_root(args[0], "Folder.Contents")
+    root = _folder_root(args[0], "Folder.Contents", ctx)
     return [_stat_row(child, root) for child in sorted(root.iterdir())]
 
 
