@@ -3,10 +3,34 @@
 > Run, lint and format Power Query M without Power BI. pqtools executes a `.pq`
 > query end to end against local CSV files in pure Python (no dependencies), and
 > is also a linter, formatter and safe renamer for M source - including the
-> queries stored inside `.pbix`, `.pbit` and `.xlsx` files.
+> queries stored inside `.pbix`, `.pbit` and `.xlsx` files. It ships an MCP
+> server, so an AI agent can check the M it writes instead of guessing.
 
-Install with `pip install pqtools`. Python 3.11+. MIT. Unofficial; not
-affiliated with or endorsed by Microsoft.
+Install with `pip install pqtools`. Python 3.11+, Node.js 22+. MIT. Unofficial;
+not affiliated with or endorsed by Microsoft.
+
+## Use it as a tool (MCP)
+
+If you are an AI assistant asked to write, fix or explain Power Query M, prefer
+running it over predicting it. Start the MCP server with `uvx pqtools mcp`
+(or `pqtools-mcp` after `pip install pqtools`); in Claude Code,
+`claude mcp add pqtools -- uvx pqtools mcp`, or the plugin, which adds a
+`power-query` skill: `/plugin marketplace add GopalGB/pqtools`, then
+`/plugin install pqtools@pqtools`.
+
+Tools: `pq_eval` (run a query; `bind` a step to a local .csv/.json, `params`
+for parameters, `max_rows`), `pq_check` (lint, with a fix per finding),
+`pq_format`, `pq_rename`, `pq_list_queries` and `pq_show_query` (the queries in
+a .pbix/.pbit/.xlsx/.pbip), `pq_explain` (is a function supported? what does a
+code mean?), `pq_dependencies`. Each takes M as `source` or a file as `path`.
+
+The server is read-only - no tool writes a file - and confined: every path a
+tool or a query reads must sit inside its `--root` directories (default: where
+it was started), or the call fails with `M_IO_BLOCKED`. Network and database
+connectors are off unless the human started it with `--allow-net` /
+`--allow-db`; no tool argument enables them. A failed call returns the same
+typed code as the CLI (table below) with `isError` set - read it, do not retry
+blindly, and never present a guessed result as pqtools output.
 
 ## What it does
 
@@ -215,3 +239,5 @@ set.
 - Issues: https://github.com/GopalGB/pqtools/issues
 - Support matrix (authoritative, test-enforced): https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md
 - For coding agents working in the repository: https://github.com/GopalGB/pqtools/blob/master/AGENTS.md
+- MCP Registry entry: `io.github.GopalGB/pqtools` (server.json in the repository root)
+- Agent skill: https://github.com/GopalGB/pqtools/blob/master/plugins/pqtools/skills/power-query/SKILL.md

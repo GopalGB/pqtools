@@ -1,4 +1,40 @@
-# pqtools - run, lint and format Power Query M without Power BI
+# pqtools - run, test, lint and format Power Query M without Power BI
+
+<!-- mcp-name: io.github.GopalGB/pqtools -->
+
+[![PyPI](https://img.shields.io/pypi/v/pqtools?color=0a7)](https://pypi.org/project/pqtools/)
+[![Python](https://img.shields.io/pypi/pyversions/pqtools)](https://pypi.org/project/pqtools/)
+[![CI](https://github.com/GopalGB/pqtools/actions/workflows/ci.yml/badge.svg)](https://github.com/GopalGB/pqtools/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![MCP server](https://img.shields.io/badge/MCP-server-6b4fbb)](#use-it-from-ai-agents-mcp)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_pqtools-0098FF?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=pqtools&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22pqtools%22%2C%22mcp%22%5D%7D)
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=pqtools&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJwcXRvb2xzIiwibWNwIl19)
+
+**pqtools runs Power Query M - the language behind Power BI, Excel Get &
+Transform and Microsoft Fabric dataflows - on your own machine, in Python.**
+No Power BI, no Excel, no Windows. And it gives M the tooling every other
+language already has: a linter, a formatter, a safe renamer, tests in CI, and
+an [MCP server](#use-it-from-ai-agents-mcp) so AI assistants can check the M
+they write instead of guessing.
+
+```bash
+pip install pqtools          # or run it with no install: uvx pqtools --help
+```
+
+A query pasted straight out of Power BI's Advanced Editor, run from a terminal:
+
+```console
+$ pq eval query.pq --bind Source=transactions.csv --format csv
+Region,TotalSales,AverageSale,TransactionCount,MaxSale
+East,450.0,112.5,4,300.0
+West,380.0,126.66666666666667,3,200.0
+North,225.0,75.0,3,150.0
+```
+
+The query read `C:\Users\Analyst\Documents\transactions.csv` on its author's
+laptop; `--bind` hands it a local file instead, then `Table.PromoteHeaders`,
+`Table.TransformColumnTypes` and `Table.Group` run exactly as Power Query runs
+them. ([This exact query](tests/fixtures/realworld/02_group_and_aggregate/query.pq).)
 
 ## In plain English
 
@@ -7,16 +43,8 @@ CSV, drop a column, filter the rows, group and total it. Those steps are saved
 as code in a language called **M**, and normally the only way to run them is to
 open Excel or Power BI and click through the app.
 
-**pqtools runs them from your terminal instead.**
-
-```bash
-pip install pqtools
-pq eval sales.pq
-```
-
-That is the whole idea. It reads the query, fetches the CSV the query asks for,
-does the work, and prints the answer as JSON or CSV. No Power BI, no Excel, no
-Windows required.
+**pqtools runs them from your terminal instead** - reads the query, fetches the
+CSV the query asks for, does the work, and prints the answer as JSON or CSV.
 
 ### What you can do with it
 
@@ -30,6 +58,7 @@ Windows required.
 | Read a query without running it | `pq show report.pbix --member Sales` |
 | See what changed between two versions | `pq diff before.pq after.pq` |
 | Find out why something is refused | `pq explain Table.FuzzyNestedJoin` |
+| Let Claude, Copilot or Cursor use all of the above | `uvx pqtools mcp` ([setup](#use-it-from-ai-agents-mcp)) |
 
 ### Why people use it
 
@@ -39,12 +68,16 @@ Windows required.
   for your data steps, so a mistake fails your build instead of failing in
   front of a client.
 - **Stop arguing about formatting.** `pq format` lays every query out the same
-  way, so two people's versions stop differing over spacing.
+  way, using Microsoft's own formatter, so two people's versions stop
+  differing over spacing.
 - **Test with fake data.** Point a query at a small sample file instead of the
   real database and check the answer is what you expected - from a normal
   Python test.
 - **Edit a report and save it back.** Change a query inside an `.xlsx` or
   `.pbix` and write it back into the file.
+- **Give your AI assistant a way to check its work.** Models write plausible M
+  that does not run. With the MCP server they can lint it, run it on sample
+  data and read the real error before showing it to you.
 
 ### What it will *not* do
 
@@ -53,11 +86,72 @@ and tells you exactly which piece it could not do - it never quietly returns
 half your rows or a number that is subtly wrong. A clear "I can't do this" is
 the point.
 
- It is also **not made by Microsoft** and not a copy of their engine. The one
- big thing their engine does that this does not is *query folding* - pushing the
- work down into your database instead of downloading the rows first. Supported
- queries run locally; unsupported features are refused, and semantic equivalence
- with Microsoft's engine is not claimed.
+It is also **not made by Microsoft** and not a copy of their engine. The one
+big thing their engine does that this does not is *query folding* - pushing the
+work down into your database instead of downloading the rows first. Supported
+queries run locally; unsupported features are refused, and semantic equivalence
+with Microsoft's engine is not claimed.
+
+## Use it from AI agents (MCP)
+
+pqtools ships a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so any MCP client - Claude Code, Claude Desktop, VS Code / GitHub
+Copilot, Cursor, Codex, Windsurf - can run, lint and format Power Query M and
+look inside `.pbix`/`.xlsx` files. It needs [uv](https://docs.astral.sh/uv/)
+(for `uvx`) and Node.js 22+.
+
+**Claude Code** - the server plus a `power-query` skill that teaches Claude the
+M idioms models usually get wrong:
+
+```text
+/plugin marketplace add GopalGB/pqtools
+/plugin install pqtools@pqtools
+```
+
+or the server alone: `claude mcp add pqtools -- uvx pqtools mcp`
+
+**VS Code / Cursor** - one click: the badges at the top of this page. Or add
+it to `.vscode/mcp.json`:
+
+```json
+{ "servers": { "pqtools": { "command": "uvx", "args": ["pqtools", "mcp"] } } }
+```
+
+**Codex CLI:** `codex mcp add pqtools -- uvx pqtools mcp`
+
+**Claude Desktop, Windsurf and other clients** (`mcpServers` config). These
+start servers outside your project, so say which folder it may read:
+
+```json
+{
+  "mcpServers": {
+    "pqtools": {
+      "command": "uvx",
+      "args": ["pqtools", "mcp", "--root", "/path/to/your/queries"]
+    }
+  }
+}
+```
+
+Without uv: `pip install pqtools`, then use `pqtools-mcp` as the command.
+
+| Tool | What the agent gets |
+| --- | --- |
+| `pq_eval` | Runs a query (inline or from a file / `.pbix` member) and returns the rows as JSON. `bind` swaps a step for a local CSV/JSON file; `params` sets parameters. |
+| `pq_check` | Lint findings with line, column, severity and a suggested fix. |
+| `pq_format` | The query formatted by Microsoft's own `powerquery-formatter`. |
+| `pq_rename` | A scope-aware rename of one step, as new text. |
+| `pq_list_queries` / `pq_show_query` | The queries inside a `.pbix`, `.pbit`, `.xlsx` or `.pbip`, and their M. |
+| `pq_explain` | Whether a function is supported (and if not, why), or what a diagnostic code means. |
+| `pq_dependencies` | Every function a query calls - which connectors it needs. |
+
+**Safe by construction.** No tool writes, renames or deletes a file - edits
+come back as text. Every path a tool or a query touches (`File.Contents`,
+`Folder.Files`, `bind` files) must be inside the `--root` directories (default:
+the directory the server starts in), through `..` and symlinks alike. Network
+and database connectors stay off unless you start the server with
+`--allow-net` / `--allow-db`; no tool argument can turn them on. Run
+`pqtools-mcp --help` for every option.
 
 ---
 

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pqtools"
 version = "0.11.0"
-description = "Run, lint and format Power Query M without Power BI. Executes a .pq query end to end on local CSV files in pure Python - like pandas for Power Query - plus a linter, formatter and safe rename for .pq and the queries inside .pbix/.xlsx"
+description = "Run, test, lint and format Power Query M without Power BI - executes .pq queries and the queries inside .pbix/.xlsx files in pure Python, with an MCP server for AI agents"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -31,6 +31,16 @@ keywords = [
     "dataframe",
     "offline",
     "pq",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "llm-tools",
+    "microsoft-fabric",
+    "dataflows",
+    "get-and-transform",
+    "power-query-formatter",
+    "power-query-linter",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -108,7 +118,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/GopalGB/pqtools"
 Documentation = "https://github.com/GopalGB/pqtools#readme"
-Changelog = "https://github.com/GopalGB/pqtools/releases"
+Changelog = "https://github.com/GopalGB/pqtools/blob/master/CHANGELOG.md"
 Repository = "https://github.com/GopalGB/pqtools"
 Issues = "https://github.com/GopalGB/pqtools/issues"
 

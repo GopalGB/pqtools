@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes to pqtools. Versions follow [semver](https://semver.org);
+while the major version is 0, a minor release may change behaviour, and says so
+here.
+
+## 0.11.0 - unreleased
+
+The first release since 0.8.0 to reach PyPI. It contains all of 0.10.0 below,
+which was tagged but never published, plus:
+
+### Added
+
+- **`pqtools-mcp`: an MCP server for AI agents.** Claude, Copilot, Cursor,
+  Codex and any other Model Context Protocol client can now run, lint, format
+  and rename Power Query M and read the queries inside `.pbix`/`.xlsx` files.
+  Eight tools (`pq_eval`, `pq_check`, `pq_format`, `pq_rename`,
+  `pq_list_queries`, `pq_show_query`, `pq_explain`, `pq_dependencies`), zero
+  dependencies. **Read-only** (no tool writes a file) and **confined** (every
+  path a tool or a query reads must be inside the `--root` directories;
+  network and database access stay off unless the operator passes
+  `--allow-net` / `--allow-db`). Start it with `uvx pqtools mcp`, `pq mcp`,
+  `pqtools mcp` or `pqtools-mcp`.
+- `IOPolicy(file_roots=...)`: confine `File.Contents`, `Folder.Files` and
+  `Folder.Contents` to given directories, through `..` and symlinks. Empty -
+  the default - keeps the previous behaviour. Refusals are `M_IO_BLOCKED`.
+- A Claude Code plugin marketplace in the repository, with a `power-query`
+  skill that teaches the M idioms models usually get wrong:
+  `/plugin marketplace add GopalGB/pqtools`, then
+  `/plugin install pqtools@pqtools`.
+- `server.json` for the official MCP Registry (`io.github.GopalGB/pqtools`).
+- A `pqtools` command (the same as `pq`) so `uvx pqtools ...` works without
+  `--from`, and `python -m pqtools`.
+- New failure code `M_MCP_ARGUMENTS`, with a `pq explain` entry.
+
+### Fixed
+
+- **A leading byte-order mark shifted every member split out of a section
+  document by one character.** On any Power Query SDK connector - all of which
+  start with a BOM - `pq list` named members that `pq show --member` and
+  `pq eval --member` then rejected with a parse error.
+- **A timed-out Node call left its pipe threads blocked on Linux** for as long
+  as any process the child spawned stayed alive. The child now leads its own
+  process group, and a timeout or Ctrl-C kills the group.
+- Two tests that failed only on GitHub's Linux runners (a fixture repository
+  with no git identity; the thread leak above). They are what stopped the
+  0.10.0 release job.
+
+## 0.10.0 - tagged 2026-09-15, never published
+
+The release job failed on the two Linux-only test failures fixed in 0.11.0, so
+this version never reached PyPI. Everything in it ships in 0.11.0.
+
+- **Connectors behind a default-deny gate.** `Web.Contents`, `OData.Feed`,
+  `Folder.*`, `Excel.Workbook`, `Sql.Database`, `PostgreSQL.Database`,
+  `MySQL.Database`, `Oracle.Database` and `Odbc.*` run, off until
+  `--allow-net` / `--allow-db`; private and link-local addresses stay blocked
+  even then.
+- **The M standard library: 640 builtins** (from 299), each name checked
+  against Microsoft's reference, each arity and nullability against its own
+  reference page, and Microsoft's worked examples run as a test gate.
+- **The M operators per the specification's operand tables** - `null`
+  propagation, date and duration arithmetic, `&` on records and lists.
+- **New commands:** `pq show`, `pq explain` (what a function or code means),
+  `pq diff`, globs on every read-only verb, `--set-param`, and
+  `--to parquet`.
+- **Export:** `to_pandas()`, `to_arrow()`, `to_parquet()`.
+- `pq check` says what each diagnostic means and how to fix it.
+- M character escapes (`#(lf)`), record-key item access
+  (`Source{[Item="Colors",Kind="Sheet"]}`), and `--bind` of `.xlsx` files - the
+  three things that broke most real Power Query-generated M.
+
+## 0.8.0 - 2026-09-04
+
+- The full container loop: `pq list`, `pq add`, write-back into `.xlsx` /
+  `.pbix` with a `.bak`, and `#table`.
+
+## 0.7.0 - 2026-09-04
+
+- Read, check and run the queries inside `.pbix`, `.pbit`, `.xlsx` and
+  `.pbip`; quoted identifiers fixed.
+
+## 0.6.0 - 2026-09-04
+
+- Local-file sources run natively: `Csv.Document(File.Contents(...))` needs no
+  `--bind`.
+
+## 0.5.0 - 2026-09-04
+
+- 270 M builtins, all six `JoinKind` values, enum values, and a README whose
+  builtin list is checked by a test.
+
+## 0.4.0 - 2026-09-03
+
+- `pq eval`: run a query's transformation chain locally on your own data.
+- The first `pqtools` release on PyPI. It also carried the unpublished 0.2.0
+  (renamed from `mquery-toolkit`, command `pq`) and 0.3.0 (read Power Query
+  out of `.pbix`, `.pbit` and `.xlsx` without Power BI).
+
+## 0.1.0 - 2026-09-03
+
+- The linter, formatter and safe rename, published as `mquery-toolkit` and
+  yanked the same day for a command-name collision.
