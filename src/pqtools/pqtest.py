@@ -12,6 +12,7 @@ from .core import (
     MAX_BYTES,
     AdapterError,
     _ProcessOutputLimit,
+    _ProcessReadError,
     _run_process_bounded,
 )
 
@@ -56,6 +57,10 @@ def _run_bounded(
         raise AdapterError(f"PQTest timed out after {timeout} seconds") from error
     except _ProcessOutputLimit as error:
         raise AdapterError("PQTest output exceeds 10 MiB") from error
+    except _ProcessReadError as error:
+        raise AdapterError("PQTest output could not be read in full") from error
+    # No _ProcessWriteError handler: this call passes no stdin, so there is no
+    # writer thread and that sentinel cannot be raised here.
     except OSError as error:
         raise AdapterError("PQTest process failed") from error
     try:

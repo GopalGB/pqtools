@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from pqtools.evaluate import EvalError, UnsupportedError, evaluate
@@ -26,13 +28,23 @@ def test_arithmetic_operators():
     assert evaluate('"a" & "b"') == "ab"
 
 
-def test_division_by_zero_is_eval_error():
-    with pytest.raises(EvalError, match="division by zero"):
-        evaluate("1 / 0")
+def test_division_by_zero_follows_ieee_754_rather_than_raising():
+    """`8 / 0 // #infinity` and `0 / 0 // #nan` are the spec's own examples.
+
+    pqtools raised here until 0.10.0, so `[Total] / [Count]` failed on a zero
+    count where Power Query returns #infinity - a query that runs there and
+    breaks here, which is the divergence this package exists to prevent.
+    """
+    assert evaluate("8 / 0") == math.inf
+    assert evaluate("-8 / 0") == -math.inf
+    assert math.isnan(evaluate("0 / 0"))
+    assert evaluate("0 / null") is None
 
 
-def test_ampersand_requires_text_both_sides():
-    with pytest.raises(EvalError, match="& requires text"):
+def test_ampersand_rejects_a_kind_it_is_not_defined_for():
+    # `&` is defined over text, list, record, table and date-with-time. A
+    # number is on none of those rows.
+    with pytest.raises(EvalError, match="operator & is not defined"):
         evaluate('1 & "a"')
 
 
@@ -96,7 +108,14 @@ def test_let_binding_is_memoised_not_recomputed():
 
 
 def test_let_circular_reference_is_eval_error():
-    with pytest.raises(EvalError, match="circular"):
+    # `let A = B, B = A in A` is a real cycle. `let A = A in A` is NOT one
+    # and used to be the case pinned here: M's plain identifier is the
+    # EXCLUSIVE form, so the `A` on the right skips the `A` being defined
+    # and looks outward - "unknown identifier: A", the same answer Power
+    # Query gives. `@A` is the spelling that means the binding itself.
+    with pytest.raises(EvalError, match="circular reference in 'A'"):
+        evaluate("let A = B, B = A in A")
+    with pytest.raises(UnsupportedError, match="unknown identifier: A"):
         evaluate("let A = A in A")
 
 
@@ -156,23 +175,36 @@ def test_lambda_wrong_arity_is_eval_error():
 
 
 def test_try_otherwise_recovers_from_runtime_error():
-    assert evaluate("try 1 / 0 otherwise -1") == -1
+    # `1 / 0` used to stand in for "a runtime error" here. It is not one:
+    # M returns #infinity, so `try 1 / 0 otherwise -1` is #infinity in Power
+    # Query too. A type mismatch is a real error.
+    assert evaluate('try "a" + 1 otherwise -1') == -1
     assert evaluate("try 1 + 1 otherwise -1") == 2
 
 
 def test_try_otherwise_never_swallows_unsupported_error():
     with pytest.raises(UnsupportedError):
-        evaluate('try Web.Contents("x") otherwise -1')
+        evaluate("try SharePoint.Files(1) otherwise -1")
 
 
-def test_try_without_otherwise_is_unsupported():
-    with pytest.raises(UnsupportedError, match="try without otherwise"):
-        evaluate("try 1 / 0")
+def test_try_otherwise_never_swallows_a_policy_block():
+    # The dangerous version of the same bug: if `otherwise` catches a blocked
+    # connector, the caller silently receives the fallback value and never
+    # learns the fetch did not happen.
+    from pqtools.io import IOBlockedError
+
+    with pytest.raises(IOBlockedError):
+        evaluate('try Web.Contents("https://example.com") otherwise -1')
 
 
-def test_try_catch_is_unsupported():
-    with pytest.raises(UnsupportedError, match="catch"):
-        evaluate("try 1 / 0 catch (e) => 0")
+def test_bare_try_returns_the_error_record():
+    # Was refused until 0.9.0. `try x` is a value in M - the record that says
+    # whether x failed - and without it every caller has to invent a sentinel.
+    assert evaluate("try 1 + 1") == {"HasError": False, "Value": 2}
+
+
+def test_try_catch_runs_the_handler_with_the_error():
+    assert evaluate('try ("a" + 1) catch (e) => e[Reason]') == "Expression.Error"
 
 
 def test_implicit_field_shorthand_outside_each_errors():
@@ -233,29 +265,18 @@ def test_bind_prepopulates_top_level_scope_even_without_a_let():
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "Web.Contents",
-        "Sql.Database",
-        "Excel.Workbook",
-        "SharePoint.Files",
-        "Odbc.DataSource",
-        "PostgreSQL.Database",
-        "Folder.Files",
-    ],
-)
-def test_connectors_raise_unsupported_naming_the_fabric_or_pqtest_host(name):
-    # File.Contents and Csv.Document deliberately left this list: they are
-    # implemented natively now (builtins/_connectors.py). What remains needs
-    # credentials, a network identity, or query folding into a remote engine -
-    # things no local approximation can honestly stand in for.
+@pytest.mark.parametrize("name", ["SharePoint.Files", "SharePoint.Tables"])
+def test_auth_bound_connectors_still_name_the_host(name):
+    # Web.Contents, Sql.Database, Excel.Workbook, Folder.Files and the DB
+    # family left this list in 0.9.0: they are implemented natively now
+    # (builtins/_sources.py) behind a permission gate. SharePoint remains,
+    # because completing its OAuth flow would mean holding the user's tokens.
     with pytest.raises(UnsupportedError, match="Fabric or PQTest"):
         evaluate(f"{name}(1)")
 
 
-def test_hash_shared_is_unsupported():
-    with pytest.raises(UnsupportedError, match="#shared"):
+def test_hash_shared_names_what_it_needs():
+    with pytest.raises(UnsupportedError, match="section document"):
         evaluate("#shared")
 
 
@@ -264,19 +285,39 @@ def test_meta_expression_is_unsupported():
         evaluate("1 meta [a = 1]")
 
 
-def test_null_coalescing_is_unsupported():
-    with pytest.raises(UnsupportedError, match="null-coalescing"):
-        evaluate("null ?? 1")
+def test_null_coalescing_returns_the_right_side_only_for_null():
+    assert evaluate("null ?? 1") == 1
+    assert evaluate("2 ?? 1") == 2
+    assert evaluate("null ?? null") is None
+    # Short-circuits: a failing right side is never reached when the left
+    # side is non-null, which is the whole point of using `??` as a guard.
+    assert evaluate('2 ?? (1 + "a")') == 2
 
 
-def test_as_expression_type_ascription_is_unsupported():
-    with pytest.raises(UnsupportedError, match="type ascription"):
-        evaluate("1 as number")
+def test_as_checks_a_type_and_does_not_convert():
+    """ "Is compatible primitive/nullable primitive type or error."
+
+    The trap is reading `as` as a cast: `"1" as number` is an error in M,
+    not 1. Converting here would silently accept data that Power Query
+    rejects.
+    """
+    assert evaluate("1 as number") == 1
+    assert evaluate("null as nullable number") is None
+    with pytest.raises(EvalError, match="does not conform"):
+        evaluate('"1" as number')
+    with pytest.raises(EvalError, match="does not conform"):
+        evaluate("null as number")
 
 
-def test_is_expression_is_unsupported():
-    with pytest.raises(UnsupportedError, match="is-expression"):
-        evaluate("1 is number")
+def test_is_tests_conformance_to_a_primitive_type():
+    assert evaluate("1 is number") is True
+    assert evaluate('"a" is number') is False
+    assert evaluate("null is number") is False
+    assert evaluate("null is nullable number") is True
+    assert evaluate("1 is any") is True
+    assert evaluate("[a = 1] is record") is True
+    assert evaluate("{1, 2} is list") is True
+    assert evaluate("{1, 2} is table") is False
 
 
 def test_type_value_evaluates_to_a_type():
@@ -294,19 +335,31 @@ def test_type_value_evaluates_to_a_type():
     assert evaluate("type text") is not evaluate("type number")
 
 
-def test_parameter_type_ascription_is_unsupported():
-    with pytest.raises(UnsupportedError, match="type ascription"):
-        evaluate("((x as number) => x)(1)")
+def test_parameter_type_ascription_is_checked_not_ignored():
+    # Accepting the declaration and then not enforcing it would be worse than
+    # refusing it: a type error the author expected to catch becomes a wrong
+    # value further down the chain.
+    assert evaluate("((x as number) => x)(1)") == 1
+    with pytest.raises(EvalError, match="expected number, got text"):
+        evaluate('((x as number) => x)("a")')
 
 
-def test_function_return_type_ascription_is_unsupported():
-    with pytest.raises(UnsupportedError, match="type ascription"):
-        evaluate("((x) as number => x)(1)")
+def test_function_return_type_ascription_is_checked_not_ignored():
+    assert evaluate("((x) as number => x)(1)") == 1
+    with pytest.raises(EvalError, match="return value: expected text"):
+        evaluate("((x) as text => x)(1)")
 
 
-def test_field_projection_is_unsupported():
-    with pytest.raises(UnsupportedError, match="projection"):
-        evaluate("[a = 1, b = 2][[a]]")
+def test_field_projection_keeps_the_named_fields_in_the_order_named():
+    assert evaluate("[a = 1, b = 2][[a]]") == {"a": 1}
+    assert evaluate("[a = 1, b = 2, c = 3][[c], [a]]") == {"c": 3, "a": 1}
+    # On a table the same syntax is column selection, which is the same
+    # operation applied row-wise.
+    table = '#table({"x", "y"}, {{1, 2}, {3, 4}})'
+    assert evaluate(f"{table}[[y]]") == [{"y": 2}, {"y": 4}]
+    with pytest.raises(EvalError, match="field not found"):
+        evaluate("[a = 1][[zzz]]")
+    assert evaluate("[a = 1][[zzz]]?") == {"zzz": None}
 
 
 def test_unknown_identifier_is_unsupported():
@@ -315,22 +368,22 @@ def test_unknown_identifier_is_unsupported():
 
 
 def test_unknown_builtin_style_identifier_is_unsupported():
-    """Uses a CONNECTOR as the example of a name that will never resolve.
+    """A name that is not in the registry must say so, not resolve to null.
 
-    This previously used `Table.AddIndexColumn`, which 0.5.0 implemented - so the
-    test broke for the good reason that the gap it relied on had closed. A
-    connector is the durable choice: running one needs Microsoft's Mashup Engine,
-    so it is out of scope permanently by design, not merely unimplemented yet.
+    The example used to be a connector, on the reasoning that connectors were
+    permanently out of scope. 0.9.0 implemented them, so that choice broke -
+    twice now, since it had already broken once when Table.AddIndexColumn was
+    implemented. A fictional namespace cannot be overtaken by a later release.
     """
-    with pytest.raises(UnsupportedError, match="Sql.Database"):
-        evaluate('Sql.Database("server", "db")')
+    with pytest.raises(UnsupportedError, match="unknown identifier"):
+        evaluate("Nonexistent.Function(1)")
 
 
-def test_outer_scope_at_identifier_is_unsupported():
-    # Lazy, so the binding must actually be forced (referenced from the
-    # body) for the @A inside it to ever be evaluated.
-    with pytest.raises(UnsupportedError, match="outer-scope"):
-        evaluate("let A = @A in A")
+def test_outer_scope_at_identifier_resolves_the_enclosing_binding():
+    # `@name` exists to name the enclosing binding when a record field would
+    # shadow it. Scopes here are already lexical, so the two spellings agree.
+    source = "let f = (n) => if n <= 1 then 1 else n * @f(n - 1) in f(5)"
+    assert evaluate(source) == 120
 
 
 def test_section_document_points_at_member_flag():
@@ -367,9 +420,20 @@ def test_text_builtins():
     assert evaluate('Text.Trim("xxhixx", "x")') == "hi"
 
 
-def test_text_from_unsupported_extra_argument():
-    with pytest.raises(UnsupportedError, match="Text.From with 2"):
-        evaluate('Text.From(1, "en-US")')
+def test_text_from_culture_argument():
+    # This used to pin `Text.From(1, "en-US")` as an arity error ("Text.From
+    # with 2 argument(s)") - that was itself the bug: Text.From's own Syntax
+    # (learn.microsoft.com/en-us/powerquery-m/text-from) documents
+    # `optional culture as nullable text` as a real second argument, so
+    # rejecting it outright was refusing a documented call shape, not
+    # protecting against an undocumented one. An invariant-equivalent
+    # culture is now accepted (and has no effect on a plain number); a real
+    # non-invariant culture still refuses by name - Text.From's own
+    # Example 3 uses "de-DE" for exactly this reason - which is the
+    # boundary this test now actually pins.
+    assert evaluate('Text.From(1, "en-US")') == "1"
+    with pytest.raises(UnsupportedError, match="de-DE"):
+        evaluate('Text.From(1, "de-DE")')
 
 
 # --------------------------------------------------------------------------
@@ -396,7 +460,15 @@ def test_number_builtins():
 def test_list_builtins():
     assert evaluate("List.Count({1,2,3})") == 3
     assert evaluate("List.Sum({1,2,3})") == 6
-    assert evaluate("List.Sum({})") == 0
+    # Not 0. "Returns null if there are no non-null values in the list" is
+    # List.Sum's own About text; 0 is Python's convention for an empty sum,
+    # and this line asserted it for two releases because the author reached
+    # for the language they were writing in rather than the one being
+    # modelled. Downstream that matters: null propagates through the next
+    # arithmetic step, 0 silently does not.
+    assert evaluate("List.Sum({})") is None
+    assert evaluate("List.Sum({null, null})") is None
+    assert evaluate("List.Sum({1, null, 3})") == 4
     assert evaluate("List.Max({1,5,3})") == 5
     assert evaluate("List.Max({}, 0)") == 0
     assert evaluate("List.Max({})") is None

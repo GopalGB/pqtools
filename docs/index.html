@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pqtools - run, test, lint and format Power Query M without Power BI</title>
+<meta name="description" content="pqtools runs Power Query M queries (.pq files and the queries inside .pbix and .xlsx) in Python, with a linter, Microsoft's formatter, tests in CI and an MCP server for AI agents. Free, MIT.">
+<link rel="canonical" href="https://gopalgb.github.io/pqtools/">
+<meta name="theme-color" content="#0b1f4b">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="pqtools">
+<meta property="og:title" content="pqtools - run Power Query M without Power BI">
+<meta property="og:description" content="Run, test, lint and format Power Query M from a terminal, from pytest, or from an AI assistant over MCP. No Power BI, no Excel, no Windows.">
+<meta property="og:url" content="https://gopalgb.github.io/pqtools/">
+<meta property="og:image" content="https://gopalgb.github.io/pqtools/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="pqtools running a Power Query: four applied steps and the grouped result table">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="pqtools - run Power Query M without Power BI">
+<meta name="twitter:description" content="Run, test, lint and format Power Query M from a terminal, pytest, or an AI assistant over MCP.">
+<meta name="twitter:image" content="https://gopalgb.github.io/pqtools/assets/social-preview.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700&family=Red+Hat+Mono:wght@400;500&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "pqtools",
+  "softwareVersion": "0.11.0",
+  "description": "Run, test, lint and format Power Query M without Power BI. Executes .pq queries and the queries inside .pbix and .xlsx files in Python, with an MCP server for AI agents.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, macOS, Linux",
+  "url": "https://gopalgb.github.io/pqtools/",
+  "downloadUrl": "https://pypi.org/project/pqtools/",
+  "license": "https://opensource.org/licenses/MIT",
+  "author": {"@type": "Person", "name": "Gopal Bagaswar", "url": "https://github.com/GopalGB"},
+  "sameAs": ["https://github.com/GopalGB/pqtools", "https://pypi.org/project/pqtools/"],
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+}
+</script>
+<script type="application/ld+json" id="faq-ld">
+{
+ "@context": "https://schema.org",
+ "@type": "FAQPage",
+ "mainEntity": [
+  {
+   "@type": "Question",
+   "name": "Is pqtools made by Microsoft?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. It is an independent, MIT-licensed project, not affiliated with or endorsed by Microsoft. It bundles Microsoft's open-source Power Query parser and formatter; the evaluator is its own Python code."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Do I need Power BI, Excel or Windows?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No. It needs Python 3.11 or newer and Node.js 22 or newer, which runs Microsoft's parser. It works on Windows, macOS and Linux."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Can it run the queries inside a .pbix or .xlsx file?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Yes. pq list names the queries in a .pbix, .pbit or .xlsx, and pq eval --member NAME runs one. --write saves edits back into the file after making a backup."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do I test a Power Query transformation?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Bind the source step to a small sample, run the query from pytest with evaluate(), and assert on the rows. From a terminal, pq eval with --bind Source=sample.csv does the same."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "How do AI assistants use it?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Through its MCP server, uvx pqtools mcp. Claude Code, VS Code, Cursor, Codex, Claude Desktop and Windsurf can then lint, format and run M, and look inside report files."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Does it send my data anywhere?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "No telemetry, and no network call you did not ask for. A query reaches the network only if it uses Web.Contents or OData.Feed and you passed --allow-net."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "Will it give the same answer as Power BI?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "For supported functions it aims to, and it is checked against Microsoft's own worked examples. Anything it cannot reproduce exactly is refused by name rather than approximated, and it does not fold queries into databases."
+   }
+  },
+  {
+   "@type": "Question",
+   "name": "What does it cost?",
+   "acceptedAnswer": {
+    "@type": "Answer",
+    "text": "Nothing. pqtools is free and open source under the MIT licence."
+   }
+  }
+ ]
+}
+</script>
+<style>
+/* VOICE work: a developer tool page, dense and exact
+   IDEA the Power Query editor: applied steps, formula, preview grid, run from a terminal
+   PICTURE the editor panel, each step showing pqtools' real output at that step
+   COLOUR oxford blue #0b1f4b band, white panels, magenta #e0115f for the result; night #070f26
+   TYPE Red Hat Display 700 + Red Hat Text, Red Hat Mono for code
+   LAYOUT title and install across the top, editor full width beneath; phone: title, editor, install */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#070f26);--ink:light-dark(#0b1f4b,#e8ecf6);--mut:light-dark(#4a5a80,#a9b6d6);--panel:light-dark(#ffffff,#0f1d40);--soft:light-dark(#f2f4fa,#0b1834);--line:light-dark(#dfe4f0,#24345e);--mag:light-dark(#e0115f,#ff5c95);--band:#0b1f4b;--bandink:#ffffff;--bandmut:#bfcbe8}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Red Hat Text',system-ui,sans-serif;overflow-x:clip}
+a{color:inherit}
+img{max-width:100%}
+code,pre,kbd{font-family:'Red Hat Mono',ui-monospace,Menlo,monospace}
+pre,.scroll{overflow-x:auto}
+h1,h2,h3{font-family:'Red Hat Display',system-ui,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
+h1{font-size:clamp(36px,5.2vw,56px);font-weight:700}
+h2{font-size:clamp(28px,3.4vw,40px);font-weight:700;max-width:22ch}
+h3{font-size:20px;font-weight:700;line-height:1.2}
+p{margin:0}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.blue{background:var(--band);color:var(--bandink)}
+.blue .mut{color:var(--bandmut)}
+.mut{color:var(--mut)}
+header.band{padding-top:clamp(20px,2.4vw,32px)}
+nav{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding-bottom:clamp(24px,3.4vw,44px)}
+nav .brand{display:flex;align-items:center;gap:10px;font:700 24px/1 'Red Hat Display';text-decoration:none;margin-right:auto}
+nav .brand img{width:36px;height:36px}
+nav a.l{text-decoration:none;color:var(--bandmut);font-weight:500}
+nav a.l:hover{color:#fff}
+.top{display:grid;gap:28px;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:end}
+.top .lede{font-size:18px;color:var(--bandmut);margin-top:18px;max-width:58ch}
+.top .lede b{color:#fff;font-weight:500}
+.install{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:8px 8px 8px 16px;font:500 17px/1 'Red Hat Mono'}
+.install code{flex:1;white-space:nowrap;overflow-x:auto}
+.install code i{font-style:normal;color:var(--bandmut)}
+button.copy{font:500 14px/1 'Red Hat Text';min-height:40px;padding:0 14px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+button.copy:hover{background:rgba(127,127,127,.15)}
+button.copy:focus-visible,.steps button:focus-visible,a:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.ctas{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;font-weight:700;text-decoration:none}
+.btn.p{background:var(--mag);color:#fff}
+.btn.s{border:1px solid rgba(255,255,255,.4);color:#fff}
+.btn:hover{filter:brightness(1.1)}
+.req{font-size:14px;margin-top:12px}
+.ed{margin-top:clamp(24px,3vw,40px);background:var(--panel);border:1px solid light-dark(transparent,#2b3d6b);color:var(--ink);border-radius:16px;overflow:hidden;box-shadow:0 1px 0 rgba(0,0,0,.2)}
+.ed-bar{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--line);font:500 14px/1.4 'Red Hat Mono';color:var(--mut)}
+.ed-bar b{font-family:'Red Hat Text';color:var(--ink)}
+.ed-bar code{overflow-wrap:anywhere}
+.ed-grid{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.3fr) 200px}
+.ed-fx{padding:18px 0 18px 20px}
+.ed-res{padding:6px 20px 18px;border-right:1px solid var(--line)}
+.fx{height:100%;display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font:400 13px/1.55 'Red Hat Mono'}
+.fx>span{color:var(--mut);font-style:italic}
+.fx pre{margin:0;white-space:pre;min-height:3.1em}
+.k{font-weight:500;color:var(--mag)}
+.st{color:light-dark(#1d6b4a,#7bd7a8)}
+.id{font-weight:500}
+.res-h{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin:12px 0 8px;font-size:14px;color:var(--mut)}
+.res-h b{color:var(--ink);font-size:16px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.grid{font:400 13.5px/1.3 'Red Hat Mono'}
+.grid th{position:sticky;top:0;text-align:left;font:700 14px/1.2 'Red Hat Text';background:var(--soft);padding:8px 9px;border-bottom:2px solid var(--line);white-space:nowrap}
+.grid th small{display:block;font:400 12px/1.2 'Red Hat Mono';color:var(--mut);margin-top:2px}
+.grid td{padding:7px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
+.grid .n{text-align:right}
+.grid tr.hdr td{color:var(--mag)}
+.ed.final .grid th{background:var(--mag);color:#fff;border-color:var(--mag)}
+.ed.final .grid th small{color:rgba(255,255,255,.85)}
+.gridbox{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:10px}
+.ed-side{padding:18px 20px}
+.ed-side h3{font-size:15px;margin-bottom:12px}
+.steps{list-style:none;margin:0;padding:0;position:relative}
+.steps:before{content:"";position:absolute;left:10px;top:22px;bottom:22px;width:3px;background:var(--line);border-radius:2px}
+.steps button{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:6px 10px 6px 0;background:none;border:0;color:var(--ink);font:500 16px/1.2 'Red Hat Text';text-align:left;cursor:pointer;border-radius:8px}
+.steps button:before{content:"";flex:none;width:23px;height:23px;border-radius:50%;background:var(--panel);border:3px solid var(--ink)}
+.steps button:hover{background:var(--soft)}
+.steps button[aria-selected=true]{font-weight:700}
+.steps button[aria-selected=true]:before{background:var(--ink)}
+.steps li:last-child button[aria-selected=true]{color:var(--mag)}
+.steps li:last-child button[aria-selected=true]:before{background:var(--mag);border-color:var(--mag)}
+.side-note{font-size:14px;color:var(--mut);margin-top:16px}
+.sec-h{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;align-items:end;margin-bottom:32px}
+.sec-h p{font-size:17px;max-width:60ch}
+.cards{display:grid;gap:20px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.card{border:1px solid var(--line);border-radius:14px;padding:22px;background:var(--panel);display:flex;flex-direction:column;gap:12px}
+.card pre,.cfg pre{margin:0;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px;font:400 14px/1.5 'Red Hat Mono'}
+.card pre .e{color:var(--mag);font-weight:500}
+.card pre .c{color:var(--mut)}
+.cmds{margin-top:40px}
+.cmds td,.cmds th{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.cmds th{font-size:14px;color:var(--mut);font-weight:500}
+.cmds td:first-child{width:44%}
+.cmds td code{overflow-wrap:anywhere}
+dd code,.safe code,.key code{white-space:nowrap}
+.cfg .mut{color:var(--mut)}
+.agents{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(28px,4vw,56px)}
+.agents p{font-size:17px;color:var(--bandmut);margin-top:16px;max-width:56ch}
+.tools{margin-top:24px;display:grid;gap:0}
+.tools div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;padding:10px 0;border-top:1px solid rgba(255,255,255,.16);font-size:15px}
+.tools code{color:#fff;font-weight:500}
+.tools span{color:var(--bandmut)}
+.safe{margin-top:22px;padding:16px 18px;border-left:4px solid var(--mag);background:rgba(255,255,255,.06);border-radius:0 10px 10px 0;font-size:15px;color:var(--bandmut)}
+.safe b{color:#fff}
+.cfgs{display:flex;flex-direction:column;gap:14px}
+.cfg{background:var(--panel);color:var(--ink);border-radius:12px;padding:14px 16px}
+.cfg-h{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px}
+.cfg-h b{font:700 16px/1.2 'Red Hat Display'}
+.cfg-h a{font-size:14px;font-weight:700;color:var(--mag)}
+.cfg pre{white-space:pre}
+.cov{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,4vw,56px)}
+.meter{margin-top:22px}
+.meter .lbl{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:12px;font-size:15px;margin-bottom:6px}
+.meter .lbl b{font:700 28px/1 'Red Hat Display';white-space:nowrap}
+.bar{display:flex;height:22px;border-radius:6px;overflow:hidden;background:var(--soft);border:1px solid var(--line)}
+.bar i{display:block;height:100%}
+.bar .a{background:var(--ink)}
+.bar .b{background:repeating-linear-gradient(135deg,var(--mag) 0 4px,transparent 4px 8px)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mut);margin-top:8px}
+.key>span:before{content:"";display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--ink)}
+.key>span.r:before{background:repeating-linear-gradient(135deg,var(--mag) 0 3px,transparent 3px 6px);border:1px solid var(--mag)}
+.key>span.o:before{background:var(--soft);border:1px solid var(--line)}
+.conn td,.conn th{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;font-size:15px}
+.conn th{color:var(--mut);font-weight:500;font-size:14px}
+.conn td:first-child code{overflow-wrap:anywhere}
+.not{margin-top:28px;display:grid;gap:14px}
+.not p{padding-left:16px;border-left:3px solid var(--line)}
+.faq{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 48px;margin:0}
+.faq dt{font:700 19px/1.25 'Red Hat Display';margin-bottom:8px}
+.faq dd{margin:0;color:var(--mut)}
+.faq dd code{color:var(--ink)}
+.end{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:center}
+.end .install{max-width:420px}
+footer{font-size:14px;color:var(--bandmut)}
+footer .links{display:flex;flex-wrap:wrap;gap:8px 22px;margin-bottom:14px}
+footer a{color:#fff}
+@media(max-width:1100px){.ed-grid{grid-template-columns:minmax(0,1fr) 220px}.ed-fx{grid-column:1;padding-right:20px}.ed-res{grid-column:1}.ed-side{grid-column:2;grid-row:1/span 2;border-left:1px solid var(--line)}.ed-res{border-right:0}}
+@media(max-width:900px){.top,.agents,.cov,.sec-h,.end{grid-template-columns:minmax(0,1fr)}.ed-grid{grid-template-columns:minmax(0,1fr)}.ed-side{grid-column:1;grid-row:1;border-left:0;border-bottom:1px solid var(--line);padding-bottom:10px}.ed-fx{grid-row:2}.ed-res{grid-row:3}.steps{display:flex;flex-wrap:wrap;gap:6px}.steps:before{display:none}.steps button{width:auto;padding:6px 12px 6px 8px;border:1px solid var(--line);border-radius:22px}.side-note{display:none}}
+@media(max-width:1000px){.cards{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.faq{grid-template-columns:minmax(0,1fr)}nav a.l.o{display:none}.tools div{grid-template-columns:minmax(0,1fr);gap:2px}}
+@media(max-width:600px){table{font-size:13px}.grid th,.grid td{padding:6px 8px}.install{font-size:15px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="band blue">
+<div class="wrap">
+  <nav aria-label="Main">
+    <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="36" height="36">pqtools</a>
+    <a class="l o" href="#what">What it does</a>
+    <a class="l" href="#agents">AI agents</a>
+    <a class="l o" href="#coverage">Coverage</a>
+    <a class="l" href="#faq">FAQ</a>
+    <a class="l" href="https://github.com/GopalGB/pqtools">GitHub</a>
+  </nav>
+  <div class="top">
+    <div>
+      <h1>Run Power Query M without Power BI</h1>
+      <p class="lede"><b>pqtools runs the M behind Power BI, Excel Get &amp; Transform and Fabric dataflows</b> from a terminal, from pytest or from an AI assistant. It lints, formats and tests it too, and opens the queries inside <code>.pbix</code> and <code>.xlsx</code> files.</p>
+    </div>
+    <div>
+      <div class="install"><code><i>$</i> pip install pqtools</code><button class="copy" type="button" data-copy="pip install pqtools">Copy</button></div>
+      <div class="ctas">
+        <a class="btn p" href="#agents">Add it to your AI assistant</a>
+        <a class="btn s" href="https://github.com/GopalGB/pqtools">Read the code on GitHub</a>
+      </div>
+      <p class="req mut">Python 3.11+ and Node.js 22+. Windows, macOS, Linux. MIT licence.</p>
+    </div>
+  </div>
+
+  <div class="ed" id="ed">
+    <div class="ed-bar"><b>query.pq</b><code>$ pq eval query.pq --bind Source=transactions.csv</code></div>
+    <div class="ed-grid">
+      <div class="ed-fx"><div class="fx"><span>fx</span><pre id="fx"></pre></div></div>
+      <div class="ed-res">
+        <div class="res-h"><b id="res-name">Grouped Rows</b><span id="res-size"></span></div>
+        <div class="gridbox"><table class="grid" id="grid" aria-live="polite"></table></div>
+      </div>
+      <div class="ed-side">
+        <h3>Applied steps</h3>
+        <ol class="steps" id="steps" role="tablist" aria-label="Applied steps"></ol>
+        <p class="side-note">Pick a step. Every table here is pqtools' own output for the query cut off at that step. The query was pasted from Power BI's Advanced Editor; <code>--bind</code> swaps the analyst's <code>C:\</code> path for a local CSV.</p>
+      </div>
+    </div>
+  </div>
+</div>
+</header>
+
+<main>
+<section class="band" id="what">
+<div class="wrap">
+  <div class="sec-h">
+    <h2>The tooling every other language already has</h2>
+    <p class="mut">M lives inside report files and is edited by clicking. pqtools gives it a command line: errors with a line number and a plain-English fix, one formatting style, tests that run in CI, and diffs you can read in a pull request.</p>
+  </div>
+  <div class="cards">
+    <article class="card">
+      <h3>Catch a broken query before it ships</h3>
+      <p class="mut">A missing bracket fails your build, not your client's refresh. Exit codes are CI-shaped.</p>
+<pre>$ pq check sales.pq
+sales.pq:5:1: <span class="e">error M_PARSE_ERROR</span>: parse error at 5:1:
+Power Query parser rejected the source
+    <span class="c">Microsoft's own parser could not read this file,
+    so no other check could run on it. The position is
+    where it gave up, which is usually just after the
+    real mistake.</span></pre>
+    </article>
+    <article class="card">
+      <h3>One layout for every query</h3>
+      <p class="mut">Microsoft's own <code>powerquery-formatter</code>, so two people's versions stop differing over spacing. Dry run prints a diff; <code>--write</code> saves.</p>
+<pre>$ pq format sales.pq --write
+<span class="c">before:</span> let Source=#table({"Region","Amount"},{{"East",50},{"West",200}}),Big=Table.SelectRows(Source,each [Amount]&gt;100) in Big
+<span class="c">after:</span>
+let
+    Source = #table({"Region", "Amount"}, {{"East", 50}, {"West", 200}}),
+    Big = Table.SelectRows(Source, each [Amount] &gt; 100)
+in
+    Big</pre>
+    </article>
+    <article class="card">
+      <h3>Test a transformation from pytest</h3>
+      <p class="mut">Bind the source step to a fixture and assert on the rows. <code>live.csv</code> is never opened.</p>
+<pre>from pqtools import evaluate
+
+query = """
+let
+    Source = Csv.Document(File.Contents("live.csv")),
+    Renamed = Table.RenameColumns(Source, {{"a", "id"}})
+in
+    Renamed
+"""
+assert evaluate(query, bindings={"Source": [{"a": 1}]}) == [{"id": 1}]</pre>
+    </article>
+    <article class="card">
+      <h3>A refusal you can read, never a wrong answer</h3>
+      <p class="mut">When something cannot be reproduced exactly, pqtools stops and says which function and why.</p>
+<pre>$ pq explain Table.FuzzyNestedJoin
+Table.FuzzyNestedJoin does approximate matching.
+Microsoft does not document the similarity algorithm
+precisely enough to reproduce, and an approximate join
+returns the WRONG ROWS rather than an error - so
+pqtools refuses instead of guessing</pre>
+    </article>
+  </div>
+  <div class="scroll cmds">
+    <table>
+      <thead><tr><th>You want to</th><th>Command</th></tr></thead>
+      <tbody>
+        <tr><td>See which queries are inside a report</td><td><code>pq list report.pbix</code></td></tr>
+        <tr><td>Run one of them and see the rows</td><td><code>pq eval report.pbix --member Sales</code></td></tr>
+        <tr><td>Run a standalone query, as JSON or CSV</td><td><code>pq eval sales.pq --format csv</code></td></tr>
+        <tr><td>Lint a whole folder in CI</td><td><code>pq check 'queries/**/*.pq'</code></td></tr>
+        <tr><td>Read a query without running it</td><td><code>pq show report.pbix --member Sales</code></td></tr>
+        <tr><td>See what changed, ignoring formatting</td><td><code>pq diff before.pq after.pq</code></td></tr>
+        <tr><td>Rename a step (it refuses a file with field access rather than guess)</td><td><code>pq rename query.pq --old Source --new Raw</code></td></tr>
+        <tr><td>Add a new query and save it into the file</td><td><code>pq add book.xlsx --name Totals --source '...' --write</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+</section>
+
+<section class="band blue" id="agents">
+<div class="wrap agents">
+  <div>
+    <h2>Give your AI assistant a way to check its M</h2>
+    <p>Models write M that looks right and does not run. pqtools ships a Model Context Protocol server, so Claude, Copilot, Cursor and Codex can lint the M they write, run it on a sample file and read the real error before they show it to you.</p>
+    <div class="tools">
+      <div><code>pq_eval</code><span>Runs a query and returns the rows as JSON. <code>bind</code> swaps a step for a local CSV or JSON file.</span></div>
+      <div><code>pq_check</code><span>Lint findings with line, column, severity and a suggested fix.</span></div>
+      <div><code>pq_format</code><span>The query laid out by Microsoft's formatter.</span></div>
+      <div><code>pq_rename</code><span>A scope-aware rename of one step, returned as text.</span></div>
+      <div><code>pq_list_queries</code><span>The queries inside a .pbix, .pbit or .xlsx.</span></div>
+      <div><code>pq_show_query</code><span>One query's M source, without running it.</span></div>
+      <div><code>pq_explain</code><span>Whether a function is supported, or what a diagnostic code means.</span></div>
+      <div><code>pq_dependencies</code><span>Every function a query calls, so you know which connectors it needs.</span></div>
+    </div>
+    <p class="safe"><b>Read-only and fenced in.</b> No tool writes or deletes a file; edits come back as text. Every path a tool or a query touches must sit inside the <code>--root</code> folders, through <code>..</code> and symlinks alike. Network and database connectors stay off unless you start the server with <code>--allow-net</code> or <code>--allow-db</code>. There is no per-call time or memory limit, and a hard link into a root is not caught; the support matrix lists both.</p>
+  </div>
+  <div class="cfgs">
+    <div class="cfg"><div class="cfg-h"><b>Claude Code</b><button class="copy" type="button" data-copy="/plugin marketplace add GopalGB/pqtools&#10;/plugin install pqtools@pqtools">Copy</button></div>
+<pre>/plugin marketplace add GopalGB/pqtools
+/plugin install pqtools@pqtools</pre>
+      <p class="mut" style="font-size:14px;margin-top:8px">Adds the server and a <code>power-query</code> skill with the M idioms models get wrong. Server only: <code>claude mcp add pqtools -- uvx pqtools mcp</code></p></div>
+    <div class="cfg"><div class="cfg-h"><b>VS Code</b><a href="https://insiders.vscode.dev/redirect/mcp/install?name=pqtools&amp;config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22pqtools%22%2C%22mcp%22%5D%7D">Install in one click</a></div>
+<pre>{ "servers": { "pqtools": { "command": "uvx", "args": ["pqtools", "mcp"] } } }</pre></div>
+    <div class="cfg"><div class="cfg-h"><b>Cursor</b><a href="https://cursor.com/en/install-mcp?name=pqtools&amp;config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJwcXRvb2xzIiwibWNwIl19">Install in one click</a></div>
+<pre>{ "mcpServers": { "pqtools": { "command": "uvx", "args": ["pqtools", "mcp"] } } }</pre></div>
+    <div class="cfg"><div class="cfg-h"><b>Codex CLI</b><button class="copy" type="button" data-copy="codex mcp add pqtools -- uvx pqtools mcp">Copy</button></div>
+<pre>codex mcp add pqtools -- uvx pqtools mcp</pre></div>
+    <div class="cfg"><div class="cfg-h"><b>Claude Desktop, Windsurf</b><span class="mut" style="font-size:14px">say which folder it may read</span></div>
+<pre>{ "mcpServers": { "pqtools": {
+    "command": "uvx",
+    "args": ["pqtools", "mcp", "--root", "/path/to/queries"] } } }</pre></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="coverage">
+<div class="wrap">
+  <div class="sec-h">
+    <h2><span id="names-pct">86</span>% of Microsoft's function names are registered here. That is a count of names.</h2>
+    <p class="mut">A name that resolves is the cheapest thing a query depends on, so the three measures are kept apart. Semantic compatibility with Microsoft's engine is not measured and not claimed. <a href="https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md">SUPPORT-MATRIX.md</a> holds every number, and a test fails if one drifts from the code.</p>
+  </div>
+  <div class="cov">
+    <div>
+      <div class="meter">
+        <div class="lbl"><span>Names in Microsoft's M function reference</span><b><span data-matrix="... of those, registered here">547</span> of <span data-matrix="Names in Microsoft's function reference">635</span></b></div>
+        <div class="bar" id="bar-names"><i class="a" style="width:86.1%"></i><i class="b" style="width:13.9%"></i></div>
+        <div class="key"><span>implemented, arity and nullability checked against the reference</span><span class="r"><span data-matrix="... of those, refused by name with a reason">88</span> refused by name, with the reason</span></div>
+      </div>
+      <div class="meter">
+        <div class="lbl"><span>Microsoft's worked examples whose printed output is evaluable M</span><b><span data-matrix="... of those, reproducing their documented value exactly">141</span> of <span data-matrix="... whose printed Output is itself evaluable M">165</span></b></div>
+        <div class="bar" id="bar-ex"><i class="a" style="width:85.5%"></i></div>
+        <div class="key"><span>reproduce the documented value exactly</span><span class="o">the rest are accounted for one by one in the tests</span></div>
+      </div>
+      <div class="not">
+        <h3>What it will not do</h3>
+        <p><b>No query folding.</b> A filter after a database source runs locally instead of becoming a <code>WHERE</code> clause. Same rows, more bytes.</p>
+        <p><b>No guessing.</b> Culture-sensitive parsing beyond en-US, fuzzy matching and anything only the Mashup Engine knows are refused by name.</p>
+        <p><b>Not Microsoft's engine.</b> pqtools is an independent Python implementation of the M standard library. It uses Microsoft's open-source parser and formatter.</p>
+      </div>
+    </div>
+    <div>
+      <h3 style="margin-bottom:10px">Where a query can read from</h3>
+      <div class="scroll">
+      <table class="conn">
+        <thead><tr><th>Source</th><th>Needs</th></tr></thead>
+        <tbody>
+          <tr><td><code>Csv.Document</code>, <code>File.Contents</code>, <code>Json.Document</code>, <code>Lines.*</code></td><td>nothing</td></tr>
+          <tr><td><code>Folder.Files</code>, <code>Folder.Contents</code></td><td>nothing</td></tr>
+          <tr><td><code>Excel.Workbook</code></td><td><code>pqtools[excel]</code></td></tr>
+          <tr><td><code>Web.Contents</code>, <code>OData.Feed</code></td><td><code>--allow-net</code></td></tr>
+          <tr><td><code>Sql.Database</code>, <code>Odbc.*</code></td><td><code>--allow-db</code> + <code>pqtools[sql]</code></td></tr>
+          <tr><td><code>PostgreSQL.Database</code></td><td><code>--allow-db</code> + <code>pqtools[postgres]</code></td></tr>
+          <tr><td><code>MySQL.Database</code></td><td><code>--allow-db</code> + <code>pqtools[mysql]</code></td></tr>
+          <tr><td><code>Oracle.Database</code> (<code>[Query=...]</code> only)</td><td><code>--allow-db</code> + <code>pqtools[oracle]</code></td></tr>
+          <tr><td><code>SharePoint.*</code>, <code>Web.Headers</code></td><td>refused, by name</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="mut" style="font-size:15px;margin-top:14px">Credentials come from environment variables only. A password typed into an M file is refused.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="faq" style="background:var(--soft)">
+<div class="wrap">
+  <h2 style="margin-bottom:32px">Questions</h2>
+  <dl class="faq" id="faq-list">
+    <div><dt>Is pqtools made by Microsoft?</dt><dd>No. It is an independent, MIT-licensed project, not affiliated with or endorsed by Microsoft. It bundles Microsoft's open-source Power Query parser and formatter; the evaluator is its own Python code.</dd></div>
+    <div><dt>Do I need Power BI, Excel or Windows?</dt><dd>No. It needs Python 3.11 or newer and Node.js 22 or newer, which runs Microsoft's parser. It works on Windows, macOS and Linux.</dd></div>
+    <div><dt>Can it run the queries inside a .pbix or .xlsx file?</dt><dd>Yes. <code>pq list</code> names the queries in a .pbix, .pbit or .xlsx, and <code>pq eval --member NAME</code> runs one. <code>--write</code> saves edits back into the file after making a backup.</dd></div>
+    <div><dt>How do I test a Power Query transformation?</dt><dd>Bind the source step to a small sample, run the query from pytest with <code>evaluate()</code>, and assert on the rows. From a terminal, <code>pq eval</code> with <code>--bind Source=sample.csv</code> does the same.</dd></div>
+    <div><dt>How do AI assistants use it?</dt><dd>Through its MCP server, <code>uvx pqtools mcp</code>. Claude Code, VS Code, Cursor, Codex, Claude Desktop and Windsurf can then lint, format and run M, and look inside report files.</dd></div>
+    <div><dt>Does it send my data anywhere?</dt><dd>No telemetry, and no network call you did not ask for. A query reaches the network only if it uses <code>Web.Contents</code> or <code>OData.Feed</code> and you passed <code>--allow-net</code>.</dd></div>
+    <div><dt>Will it give the same answer as Power BI?</dt><dd>For supported functions it aims to, and it is checked against Microsoft's own worked examples. Anything it cannot reproduce exactly is refused by name rather than approximated, and it does not fold queries into databases.</dd></div>
+    <div><dt>What does it cost?</dt><dd>Nothing. pqtools is free and open source under the MIT licence.</dd></div>
+  </dl>
+</div>
+</section>
+</main>
+
+<footer class="band blue">
+<div class="wrap">
+  <div class="end" style="margin-bottom:40px">
+    <h2>Run your first query in a minute</h2>
+    <div class="install"><code><i>$</i> pip install pqtools</code><button class="copy" type="button" data-copy="pip install pqtools">Copy</button></div>
+  </div>
+  <div class="links">
+    <a href="https://github.com/GopalGB/pqtools">GitHub</a>
+    <a href="https://pypi.org/project/pqtools/">PyPI</a>
+    <a href="https://github.com/GopalGB/pqtools/blob/master/CHANGELOG.md">Changelog</a>
+    <a href="https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md">Support matrix</a>
+    <a href="https://github.com/GopalGB/pqtools/blob/master/llms.txt">llms.txt</a>
+    <a href="https://github.com/GopalGB/pqtools/issues">Report a problem</a>
+  </div>
+  <p>MIT licence. Not affiliated with or endorsed by Microsoft. Power Query, Power BI, Excel and Microsoft Fabric are trademarks of Microsoft.</p>
+</div>
+</footer>
+
+<script type="application/json" id="steps-data">
+[
+ {
+  "name": "Source",
+  "types": [
+   "any",
+   "any",
+   "any",
+   "any"
+  ],
+  "m": "Source = Csv.Document(\n    File.Contents(\"C:\\Users\\Analyst\\Documents\\transactions.csv\"),\n    [\n        Delimiter = \",\",\n        Columns = 4,\n        Encoding = 1252,\n        QuoteStyle = QuoteStyle.None\n    ]\n)",
+  "csv": "Column1,Column2,Column3,Column4\nTransactionID,Region,Category,Amount\n1,East,Books,50.00\n2,West,Electronics,200.00\n3,East,Clothing,75.00\n4,North,Books,30.00\n5,West,Books,120.00\n6,East,Electronics,300.00\n7,North,Clothing,45.00\n8,West,Clothing,60.00\n9,East,Books,25.00\n10,North,Electronics,150.00"
+ },
+ {
+  "name": "Promoted Headers",
+  "types": [
+   "any",
+   "any",
+   "any",
+   "any"
+  ],
+  "m": "#\"Promoted Headers\" = Table.PromoteHeaders(Source, [PromoteAllScalars = true])",
+  "csv": "TransactionID,Region,Category,Amount\n1,East,Books,50.00\n2,West,Electronics,200.00\n3,East,Clothing,75.00\n4,North,Books,30.00\n5,West,Books,120.00\n6,East,Electronics,300.00\n7,North,Clothing,45.00\n8,West,Clothing,60.00\n9,East,Books,25.00\n10,North,Electronics,150.00"
+ },
+ {
+  "name": "Changed Type",
+  "types": [
+   "Int64.Type",
+   "text",
+   "text",
+   "number"
+  ],
+  "m": "#\"Changed Type\" = Table.TransformColumnTypes(\n    #\"Promoted Headers\",\n    {{\"TransactionID\", Int64.Type}, {\"Region\", type text}, {\"Category\", type text}, {\"Amount\", type number}}\n)",
+  "csv": "TransactionID,Region,Category,Amount\n1,East,Books,50.0\n2,West,Electronics,200.0\n3,East,Clothing,75.0\n4,North,Books,30.0\n5,West,Books,120.0\n6,East,Electronics,300.0\n7,North,Clothing,45.0\n8,West,Clothing,60.0\n9,East,Books,25.0\n10,North,Electronics,150.0"
+ },
+ {
+  "name": "Grouped Rows",
+  "types": [
+   "text",
+   "number",
+   "number",
+   "Int64.Type",
+   "number"
+  ],
+  "m": "#\"Grouped Rows\" = Table.Group(\n    #\"Changed Type\",\n    {\"Region\"},\n    {\n        {\"TotalSales\", each List.Sum([Amount]), type number},\n        {\"AverageSale\", each List.Average([Amount]), type number},\n        {\"TransactionCount\", each Table.RowCount(_), Int64.Type},\n        {\"MaxSale\", each List.Max([Amount]), type number}\n    }\n)",
+  "csv": "Region,TotalSales,AverageSale,TransactionCount,MaxSale\nEast,450.0,112.5,4,300.0\nWest,380.0,126.66666666666667,3,200.0\nNorth,225.0,75.0,3,150.0"
+ }
+]
+</script>
+<script>
+{
+  // Each table is pqtools' real CSV output for the demo query cut off at that
+  // step; tests/test_landing_page.py re-runs it and fails if any table differs.
+  const STEPS = JSON.parse(document.getElementById("steps-data").textContent);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+  const hl = src => esc(src).replace(/(#?&quot;(?:[^&]|&(?!quot;))*?&quot;)|\b(let|in|each|type|true|false|null|text|number)\b/g,
+    (all, str, kw) => str ? `<span class="${str.startsWith("#") ? "id" : "st"}">${str}</span>` : `<span class="k">${kw}</span>`);
+  const ed = document.getElementById("ed"), list = document.getElementById("steps");
+  list.innerHTML = STEPS.map((s, i) => `<li><button type="button" role="tab" id="step-${i}" aria-selected="false" aria-controls="grid">${esc(s.name)}</button></li>`).join("");
+  const show = i => {
+    const s = STEPS[i], rows = s.csv.split("\n").map(r => r.split(","));
+    const head = rows.shift(), numeric = s.types.map(t => t !== "text" && t !== "any");
+    document.getElementById("fx").innerHTML = hl(s.m);
+    document.getElementById("res-name").textContent = s.name;
+    document.getElementById("res-size").textContent = `${rows.length} rows, ${head.length} columns`;
+    document.getElementById("grid").innerHTML =
+      `<thead><tr>${head.map((h, c) => `<th class="${numeric[c] ? "n" : ""}">${esc(h)}<small>${esc(s.types[c])}</small></th>`).join("")}</tr></thead>` +
+      `<tbody>${rows.map((r, k) => `<tr class="${i === 0 && k === 0 ? "hdr" : ""}">${r.map((v, c) => `<td class="${numeric[c] ? "n" : ""}">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+    list.querySelectorAll("button").forEach((b, k) => b.setAttribute("aria-selected", String(k === i)));
+    ed.classList.toggle("final", i === STEPS.length - 1);
+  };
+  list.addEventListener("click", e => { const b = e.target.closest("button"); if (b) show(Number(b.id.slice(5))); });
+  list.addEventListener("keydown", e => {
+    const cur = [...list.querySelectorAll("button")].findIndex(b => b.getAttribute("aria-selected") === "true");
+    const d = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[e.key];
+    if (d) { e.preventDefault(); const n = (cur + d + STEPS.length) % STEPS.length; show(n); document.getElementById("step-" + n).focus(); }
+  });
+  show(STEPS.length - 1);
+
+  // Bar widths follow the numbers printed on the page.
+  const num = label => Number(document.querySelector(`[data-matrix="${label}"]`).textContent);
+  const total = num("Names in Microsoft's function reference"), reg = num("... of those, registered here");
+  const bars = document.querySelectorAll("#bar-names i");
+  bars[0].style.width = (100 * reg / total) + "%";
+  bars[1].style.width = (100 * (total - reg) / total) + "%";
+  document.querySelector("#bar-ex i").style.width = (100 * num("... of those, reproducing their documented value exactly") / num("... whose printed Output is itself evaluable M")) + "%";
+
+  document.querySelectorAll("button.copy").forEach(b => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; }
+    catch (err) { b.textContent = "Select and copy"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 1600);
+  }));
+
+}
+</script>
+</body>
+</html>

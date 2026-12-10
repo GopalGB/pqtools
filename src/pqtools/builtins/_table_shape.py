@@ -27,21 +27,39 @@ Two design notes that apply to most functions below:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ._list import (
+    _equation_match_result,
+    _row_equation_criteria_predicate,
+)
 from ._shared import (
+    _CSV_QUOTE_AFTER_DELIMITER,
+    _CSV_QUOTE_ALWAYS,
+    _EXTRA_ERROR,
+    _EXTRA_LIST,
+    _MISSING_FIELD_ERROR,
+    _MISSING_FIELD_IGNORE,
+    _QUOTE_CSV,
     EvalError,
     UnsupportedError,
     _arity,
+    _column_selection,
     _field_name_list,
     _format_number,
     _m_equal,
+    _missing_field_mode,
     _require_int,
     _require_list,
     _require_number,
     _require_record,
     _require_str,
     _require_table,
+    _resolve_csv_style,
+    _resolve_extra_values,
+    _resolve_quote_style,
+    _sort_criteria,
     _type_name,
 )
 
@@ -87,49 +105,21 @@ def _to_column_name(value: Any, what: str) -> str:
 
 
 def _parse_comparison_keys(spec: Any, what: str) -> list[tuple[str, bool]]:
-    """Column-name(s) + direction, in the shapes Table.Sort/Max/Min accept.
+    """Kept as a name so call sites read the same; the logic lives in _shared.
 
-    Duplicated in miniature from ``_table.py``'s ``_table_sort`` (same
-    accepted shapes: a bare column name, a list of names, or
-    ``{{"Col", Order.Ascending|Descending}}`` pairs) rather than imported,
-    to keep this module self-contained while ``_table.py`` is edited
-    elsewhere.
+    It used to be a second copy of `_table.py`'s parser "to keep this module
+    self-contained". Both copies then rejected Microsoft's own documented
+    `{"Col", Order.Descending}` bare pair, which is what two copies of a rule
+    buys you.
     """
-    keys: list[tuple[str, bool]] = []
-    entries = [spec] if isinstance(spec, str) else spec
-    if not isinstance(entries, list):
-        raise UnsupportedError(
-            f"{what} with a {type(spec).__name__} comparisonCriteria"
-        )
-    for entry in entries:
-        if isinstance(entry, str):
-            keys.append((entry, False))
-        elif (
-            isinstance(entry, list)
-            and 1 <= len(entry) <= 2
-            and isinstance(entry[0], str)
-        ):
-            if len(entry) == 1:
-                keys.append((entry[0], False))
-            elif entry[1] in (0, 1):
-                keys.append((entry[0], entry[1] == 1))
-            else:
-                raise UnsupportedError(
-                    f"{what}: direction must be Order.Ascending or Order.Descending"
-                )
-        else:
-            raise UnsupportedError(
-                f"{what}: comparisonCriteria entries must be a column name or "
-                '{"Column", Order.Ascending}'
-            )
-    return keys
+    return _sort_criteria(spec, what)
 
 
 def _distribute_pieces(
     pieces: list[Any] | None,
     column_names: list[str],
     default: Any,
-    extra: str,
+    extra: int,
     what: str,
 ) -> dict[str, Any]:
     """Map a splitter's output onto ``column_names`` slots.
@@ -154,10 +144,10 @@ def _distribute_pieces(
         for name in column_names:
             row[name] = None
         return row
-    if len(pieces) > slot_count and extra == "ExtraValues.Error":
+    if len(pieces) > slot_count and extra == _EXTRA_ERROR:
         raise EvalError(f"{what}: more split values than columns")
     for i, name in enumerate(column_names):
-        if i == slot_count - 1 and extra == "ExtraValues.List":
+        if i == slot_count - 1 and extra == _EXTRA_LIST:
             row[name] = (
                 pieces[slot_count - 1 :] if len(pieces) >= slot_count else default
             )
@@ -168,30 +158,53 @@ def _distribute_pieces(
     return row
 
 
-def _find_unquoted(text: str, delimiter: str, quote_style: str) -> int:
+def _find_unquoted(
+    text: str,
+    delimiter: str,
+    quote_style: int,
+    csv_style: int = _CSV_QUOTE_AFTER_DELIMITER,
+) -> int:
     """Index of the first ``delimiter`` in ``text`` outside double quotes.
 
     ``QuoteStyle.Csv`` treats ``""`` inside a quoted region as an escaped
     quote (RFC4180-style), matching a delimiter only outside such regions.
     ``QuoteStyle.None`` (or no quotes present) is a plain ``str.find``.
     Returns -1 if not found.
+
+    ``csv_style`` decides WHICH quotes open a quoted region, which this used
+    to get wrong by having no opinion at all:
+
+        CsvStyle.QuoteAfterDelimiter (the default): "Quotes in a field are
+        only significant immediately following the Delimiter."
+        CsvStyle.QuoteAlways: "Quotes in a field are always significant,
+        regardless of where they appear."
+
+    - Csv.Document / Lines.FromText, verbatim. This treated every quote as
+    significant, i.e. QuoteAlways, while the documented default is the other
+    one: `a"b,c"` splits into two fields under the real default and stayed
+    one field here.
     """
-    if quote_style != "QuoteStyle.Csv" or '"' not in text:
+    if quote_style != _QUOTE_CSV or '"' not in text:
         return text.find(delimiter)
+    always = csv_style == _CSV_QUOTE_ALWAYS
     in_quotes = False
+    at_field_start = True
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == '"':
+        if ch == '"' and (always or in_quotes or at_field_start):
             if in_quotes and i + 1 < n and text[i + 1] == '"':
                 i += 2
+                at_field_start = False
                 continue
             in_quotes = not in_quotes
             i += 1
+            at_field_start = False
             continue
         if not in_quotes and text.startswith(delimiter, i):
             return i
+        at_field_start = False
         i += 1
     return -1
 
@@ -202,11 +215,13 @@ def _unquote_csv_field(field: str) -> str:
     return field
 
 
-def _split_delimiter_csv_style(text: str, delimiter: str) -> list[Any]:
+def _split_delimiter_csv_style(
+    text: str, delimiter: str, csv_style: int = _CSV_QUOTE_AFTER_DELIMITER
+) -> list[Any]:
     pieces: list[Any] = []
     remaining = text
     while True:
-        index = _find_unquoted(remaining, delimiter, "QuoteStyle.Csv")
+        index = _find_unquoted(remaining, delimiter, _QUOTE_CSV, csv_style)
         if index == -1:
             pieces.append(_unquote_csv_field(remaining))
             return pieces
@@ -418,18 +433,40 @@ def _table_fill_up(args: list[Any], ctx: _Ctx) -> Any:
 
 
 def _table_add_index_column(args: list[Any], ctx: _Ctx) -> Any:
-    _arity("Table.AddIndexColumn", args, 2, 4)
+    # `optional columnType as nullable type` completes the Syntax block. The
+    # UI emits it (`Table.AddIndexColumn(t, "Index", 0, 1, Int64.Type)`) the
+    # same way it emits Table.AddColumn's fourth argument, and it is applied
+    # the same way here - accepting it and ignoring it would produce a
+    # differently-typed column than Power Query does.
+    _arity("Table.AddIndexColumn", args, 2, 5)
     table = _require_table(args[0])
     name = _require_str(args[1])
-    initial: int | float = _require_number(args[2]) if len(args) >= 3 else 0
-    increment: int | float = _require_number(args[3]) if len(args) == 4 else 1
+    initial: int | float = (
+        _require_number(args[2]) if len(args) >= 3 and args[2] is not None else 0
+    )
+    increment: int | float = (
+        _require_number(args[3]) if len(args) >= 4 and args[3] is not None else 1
+    )
+    declared = args[4] if len(args) == 5 else None
+    convert = None
+    if declared is not None:
+        # Lazily imported for the reason Table.AddColumn documents: _type
+        # imports nothing from here, and the common path should not pay.
+        from ._type import _converter_for, _MType
+
+        if not isinstance(declared, _MType):
+            raise EvalError(
+                "Table.AddIndexColumn: expected a type value for the column "
+                f"type, got {_type_name(declared)}"
+            )
+        convert = _converter_for(declared)
     if table and name in table[0]:
         raise EvalError(f"Table.AddIndexColumn: column already exists: {name}")
     result: list[dict[str, Any]] = []
     value = initial
     for row in table:
         new_row = dict(row)
-        new_row[name] = value
+        new_row[name] = value if convert is None else convert(value)
         result.append(new_row)
         value = value + increment
     return result
@@ -449,9 +486,9 @@ def _table_split_column(args: list[Any], ctx: _Ctx) -> Any:
         raise EvalError("Table.SplitColumn: splitter must be a function")
     names_or_number = args[3] if len(args) >= 4 else None
     default = args[4] if len(args) >= 5 else None
-    extra = args[5] if len(args) >= 6 and args[5] is not None else "ExtraValues.Ignore"
-    if extra not in ("ExtraValues.Ignore", "ExtraValues.Error", "ExtraValues.List"):
-        raise UnsupportedError(f"Table.SplitColumn: extraColumns {extra!r}")
+    extra = _resolve_extra_values(
+        args[5] if len(args) >= 6 else None, "Table.SplitColumn"
+    )
     if table and source_column not in table[0]:
         raise EvalError(f"Table.SplitColumn: no such column: {source_column}")
 
@@ -510,23 +547,25 @@ def _table_split_column(args: list[Any], ctx: _Ctx) -> Any:
 
 
 def _splitter_split_text_by_delimiter(args: list[Any], ctx: _Ctx) -> Any:
-    _arity("Splitter.SplitTextByDelimiter", args, 1, 2)
+    # `optional csvStyle as nullable number` was missing from the signature,
+    # so the argument that decides which quotes are significant could not be
+    # passed at all.
+    _arity("Splitter.SplitTextByDelimiter", args, 1, 3)
     delimiter = _require_str(args[0])
     if delimiter == "":
         raise EvalError("Splitter.SplitTextByDelimiter: delimiter must not be empty")
-    quote_style = (
-        args[1] if len(args) == 2 and args[1] is not None else "QuoteStyle.None"
+    quote_style = _resolve_quote_style(
+        args[1] if len(args) >= 2 else None, "Splitter.SplitTextByDelimiter"
     )
-    if quote_style not in ("QuoteStyle.None", "QuoteStyle.Csv"):
-        raise UnsupportedError(
-            f"Splitter.SplitTextByDelimiter: quoteStyle {quote_style!r}"
-        )
+    csv_style = _resolve_csv_style(
+        args[2] if len(args) == 3 else None, "Splitter.SplitTextByDelimiter"
+    )
 
     def _split(inner_args: list[Any], inner_ctx: _Ctx) -> Any:
         _arity("Splitter.SplitTextByDelimiter (applied)", inner_args, 1)
         text = _require_str(inner_args[0])
-        if quote_style == "QuoteStyle.Csv":
-            return _split_delimiter_csv_style(text, delimiter)
+        if quote_style == _QUOTE_CSV:
+            return _split_delimiter_csv_style(text, delimiter, csv_style)
         return text.split(delimiter)
 
     return _split
@@ -540,13 +579,9 @@ def _splitter_split_text_by_each_delimiter(args: list[Any], ctx: _Ctx) -> Any:
             raise EvalError(
                 "Splitter.SplitTextByEachDelimiter: delimiters must not be empty"
             )
-    quote_style = (
-        args[1] if len(args) >= 2 and args[1] is not None else "QuoteStyle.None"
+    quote_style = _resolve_quote_style(
+        args[1] if len(args) >= 2 else None, "Splitter.SplitTextByEachDelimiter"
     )
-    if quote_style not in ("QuoteStyle.None", "QuoteStyle.Csv"):
-        raise UnsupportedError(
-            f"Splitter.SplitTextByEachDelimiter: quoteStyle {quote_style!r}"
-        )
     start_at_end = args[2] if len(args) == 3 else False
     if not isinstance(start_at_end, bool):
         raise EvalError("Splitter.SplitTextByEachDelimiter: startAtEnd must be logical")
@@ -739,21 +774,30 @@ def _table_range(args: list[Any], ctx: _Ctx) -> Any:
 
 
 def _table_reorder_columns(args: list[Any], ctx: _Ctx) -> Any:
+    # missingField was refused outright, which made the defensive form real
+    # queries use - reorder these columns IF the source has them - unusable.
     _arity("Table.ReorderColumns", args, 2, 3)
-    if len(args) == 3 and args[2] is not None:
-        raise UnsupportedError("Table.ReorderColumns: missingField option")
     table = _require_table(args[0])
     order = _field_name_list(args[1])
+    mode = _missing_field_mode(args[2] if len(args) == 3 else None)
     header = _column_order(table)
     seen: set[str] = set()
+    wanted: list[str] = []
+    added: list[str] = []
     for name in order:
         if name in seen:
             raise EvalError(f"Table.ReorderColumns: duplicate column: {name}")
         seen.add(name)
         if table and name not in header:
-            raise EvalError(f"Table.ReorderColumns: no such column: {name}")
-    final_order = list(order) + [c for c in header if c not in seen]
-    return [{name: row[name] for name in final_order} for row in table]
+            if mode == _MISSING_FIELD_ERROR:
+                raise EvalError(f"Table.ReorderColumns: no such column: {name}")
+            if mode == _MISSING_FIELD_IGNORE:
+                continue
+            added.append(name)
+        wanted.append(name)
+    final_order = wanted + [c for c in header if c not in seen]
+    blanks = dict.fromkeys(added)
+    return [{name: {**row, **blanks}[name] for name in final_order} for row in table]
 
 
 def _table_duplicate_column(args: list[Any], ctx: _Ctx) -> Any:
@@ -771,10 +815,12 @@ def _table_duplicate_column(args: list[Any], ctx: _Ctx) -> Any:
 
 
 def _table_combine(args: list[Any], ctx: _Ctx) -> Any:
+    # "The resulting table will have a row type structure defined by columns
+    # or by a union of the input types if columns is not specified" - so the
+    # optional argument replaces the union, it does not filter it.
     _arity("Table.Combine", args, 1, 2)
-    if len(args) == 2 and args[1] is not None:
-        raise UnsupportedError("Table.Combine: columns option")
     tables = _require_list(args[0])
+    chosen = _column_selection(args[1] if len(args) == 2 else None, "Table.Combine")
     header: list[str] = []
     seen: set[str] = set()
     parsed_tables: list[list[dict[str, Any]]] = []
@@ -786,6 +832,8 @@ def _table_combine(args: list[Any], ctx: _Ctx) -> Any:
                 if name not in seen:
                     seen.add(name)
                     header.append(name)
+    if chosen is not None:
+        header = chosen
     result: list[dict[str, Any]] = []
     for rows in parsed_tables:
         for row in rows:
@@ -798,7 +846,20 @@ def _table_buffer(args: list[Any], ctx: _Ctx) -> Any:
     # force - every table value is already fully materialised the moment it
     # exists (see the module docstring's data-model note) - but the UI
     # emits Table.Buffer routinely, so it must not error.
-    _arity("Table.Buffer", args, 1)
+    #
+    # `optional options as nullable record` carries one documented key,
+    # BufferMode (Eager or Delayed). It is accepted and cannot change the
+    # result: with nothing to force, eager and delayed buffering are the same
+    # identity. Any OTHER key is named rather than ignored, so a misspelled
+    # option is not silently dropped. BufferMode.Eager / BufferMode.Delayed
+    # themselves stay unregistered in _enums.py - their numbering is
+    # unconfirmed, and inventing one is the defect that module exists to
+    # avoid.
+    _arity("Table.Buffer", args, 1, 2)
+    options = dict(_require_record(args[1])) if len(args) == 2 and args[1] else {}
+    options.pop("BufferMode", None)
+    if options:
+        raise UnsupportedError(f"Table.Buffer: option(s) {sorted(options)}")
     return list(_require_table(args[0]))
 
 
@@ -822,27 +883,80 @@ def _table_has_columns(args: list[Any], ctx: _Ctx) -> Any:
 
 
 def _table_transform_column_names(args: list[Any], ctx: _Ctx) -> Any:
-    _arity("Table.TransformColumnNames", args, 2)
+    """Table.TransformColumnNames(table, nameGenerator, optional options).
+
+    The options record was missing entirely. Both of its documented keys
+    matter to the result, not just to its presentation: MaxLength trims the
+    generated name, and Comparer decides which generated names COLLIDE - so
+    with Comparer.OrdinalIgnoreCase, names that differ only in case have to
+    be made distinct. Example 2 turns {ColumnNum, cOlumnnum, coLumnNUM} into
+    {Column, cOlum1, coLum2}, which pins the trim, the collision rule, and
+    the disambiguating suffix all at once.
+    """
+    _arity("Table.TransformColumnNames", args, 2, 3)
     table = _require_table(args[0])
     transform = args[1]
+    max_length, comparer = _column_name_options(args, ctx)
     if not table:
         return []
     original = list(table[0].keys())
     new_names: list[str] = []
-    seen: set[str] = set()
+    taken: list[str] = []
+
+    def clashes(candidate: str) -> bool:
+        if comparer is None:
+            return candidate in taken
+        return any(
+            _equation_match_result(
+                ctx.invoke(comparer, [candidate, other], ctx),
+                "Table.TransformColumnNames",
+            )
+            for other in taken
+        )
+
     for name in original:
         new_name = ctx.invoke(transform, [name], ctx)
         if not isinstance(new_name, str):
             raise EvalError("Table.TransformColumnNames: transform must return text")
-        if new_name in seen:
-            raise EvalError(
-                "Table.TransformColumnNames: duplicate resulting "
-                f"column name: {new_name}"
-            )
-        seen.add(new_name)
+        if max_length is not None:
+            new_name = new_name[:max_length]
+        if clashes(new_name):
+            # Append a counter, keeping the total inside MaxLength - the only
+            # reading that produces the page's own "cOlum1"/"coLum2".
+            base = new_name
+            suffix = 1
+            while True:
+                marker = str(suffix)
+                head = base
+                if max_length is not None:
+                    head = base[: max(max_length - len(marker), 0)]
+                candidate = head + marker
+                if not clashes(candidate):
+                    new_name = candidate
+                    break
+                suffix += 1
+        taken.append(new_name)
         new_names.append(new_name)
     mapping = dict(zip(original, new_names, strict=True))
     return [{mapping[k]: v for k, v in row.items()} for row in table]
+
+
+def _column_name_options(args: list[Any], ctx: _Ctx) -> tuple[int | None, Any]:
+    """The `[MaxLength = .., Comparer = ..]` record, or (None, None)."""
+    if len(args) < 3 or args[2] is None:
+        return None, None
+    options = dict(_require_record(args[2]))
+    max_length = options.pop("MaxLength", None)
+    comparer = options.pop("Comparer", None)
+    if options:
+        raise UnsupportedError(
+            f"Table.TransformColumnNames: option(s) {sorted(options)}"
+        )
+    if max_length is not None:
+        max_length = _require_int(max_length)
+        if max_length < 1:
+            raise EvalError("Table.TransformColumnNames: MaxLength must be at least 1")
+    return max_length, comparer
 
 
 def _table_remove_rows_with_errors(args: list[Any], ctx: _Ctx) -> Any:
@@ -857,45 +971,6 @@ def _table_remove_rows_with_errors(args: list[Any], ctx: _Ctx) -> Any:
     # approximation of a connector.
     _arity("Table.RemoveRowsWithErrors", args, 1, 2)
     return list(_require_table(args[0]))
-
-
-def _table_select_duplicates(args: list[Any], ctx: _Ctx) -> Any:
-    _arity("Table.SelectDuplicates", args, 1, 2)
-    table = _require_table(args[0])
-    names: list[str] | None = None
-    if len(args) == 2 and args[1] is not None:
-        names = _field_name_list(args[1])
-        if table:
-            for name in names:
-                if name not in table[0]:
-                    raise EvalError(f"Table.SelectDuplicates: no such column: {name}")
-
-    def key_of(row: dict[str, Any]) -> Any:
-        if names is not None:
-            return tuple(row.get(name) for name in names)
-        return row
-
-    group_keys: list[Any] = []
-    counts: list[int] = []
-    index_of_row: list[int] = []
-    for row in table:
-        key = key_of(row)
-        try:
-            idx = group_keys.index(key)
-        except ValueError:
-            idx = len(group_keys)
-            group_keys.append(key)
-            counts.append(0)
-        counts[idx] += 1
-        index_of_row.append(idx)
-    # Every row belonging to a group of size >= 2 is kept (not just the
-    # "extra" occurrences beyond the first) - the common, widely
-    # corroborated understanding of Table.SelectDuplicates; pinned by a
-    # test since Microsoft's own reference page for it was unreachable
-    # while implementing this.
-    return [
-        row for row, idx in zip(table, index_of_row, strict=True) if counts[idx] >= 2
-    ]
 
 
 def _table_max_or_min(args: list[Any], want_max: bool, what: str) -> Any:
@@ -940,9 +1015,7 @@ def _table_from_list(args: list[Any], ctx: _Ctx) -> Any:
     splitter = args[1] if len(args) >= 2 else None
     columns_spec = args[2] if len(args) >= 3 else None
     default = args[3] if len(args) >= 4 else None
-    extra = args[4] if len(args) >= 5 and args[4] is not None else "ExtraValues.Ignore"
-    if extra not in ("ExtraValues.Ignore", "ExtraValues.Error", "ExtraValues.List"):
-        raise UnsupportedError(f"Table.FromList: extraValues {extra!r}")
+    extra = _resolve_extra_values(args[4] if len(args) >= 5 else None, "Table.FromList")
 
     def default_splitter(item: Any) -> Any:
         if not isinstance(item, str):
@@ -1080,6 +1153,20 @@ def _hash_table(args: list[Any], ctx: _Ctx) -> Any:
     _arity("#table", args, 2)
     columns, rows = args
     return _table_from_rows([rows] if columns is None else [rows, columns], ctx)
+
+
+def _table_column(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.Column(table, column)`` - one column's values as a list.
+
+    The list-shaped counterpart to ``Table.SelectColumns``, and the way a
+    navigation step reaches a nested table: ``Table.Column(Source, "Data"){0}``.
+    """
+    _arity("Table.Column", args, 2)
+    table = _require_table(args[0])
+    column = _require_str(args[1])
+    if table and column not in table[0]:
+        raise EvalError(f"Table.Column: column not found: {column}")
+    return [row.get(column) for row in table]
 
 
 def _table_to_rows(args: list[Any], ctx: _Ctx) -> Any:
@@ -1232,7 +1319,13 @@ BUILTINS: dict[str, Any] = {
     "Table.HasColumns": _table_has_columns,
     "Table.TransformColumnNames": _table_transform_column_names,
     "Table.RemoveRowsWithErrors": _table_remove_rows_with_errors,
-    "Table.SelectDuplicates": _table_select_duplicates,
+    # There is deliberately no `Table.SelectDuplicates`. pqtools shipped one
+    # until 0.10.0, but it does not appear in Microsoft's table of the ~114
+    # real Table.* functions (learn.microsoft.com/en-us/powerquery-m/
+    # table-functions) and its own reference page is a 404 while a real page
+    # like table-selectrows is a 200. Table.Distinct (keep one row per key)
+    # and Table.Group (count/collect occurrences per key) already cover
+    # every real use a "give me the duplicates" query has.
     "Table.Max": _table_max,
     "Table.Min": _table_min,
     "Table.FromList": _table_from_list,
@@ -1240,6 +1333,7 @@ BUILTINS: dict[str, Any] = {
     "Table.FromColumns": _table_from_columns,
     "Table.ToColumns": _table_to_columns,
     "Table.FromRows": _table_from_rows,
+    "Table.Column": _table_column,
     "#table": _hash_table,
     "Table.ToRows": _table_to_rows,
     "Table.FromValue": _table_from_value,
@@ -1248,12 +1342,655 @@ BUILTINS: dict[str, Any] = {
     "Table.ExpandListColumn": _table_expand_list_column,
     "Table.SelectRowsWithErrors": _table_select_rows_with_errors,
     "Table.ReplaceErrorValues": _table_replace_error_values,
-    # Enum-like bare identifiers - see the module docstring's "Enum-like
-    # bare identifiers" note for why these are registered directly here
-    # (enum resolution now lives in _enums.py - see its docstring)
-    "QuoteStyle.Csv": "QuoteStyle.Csv",
-    "QuoteStyle.None": "QuoteStyle.None",
-    "ExtraValues.Ignore": "ExtraValues.Ignore",
-    "ExtraValues.Error": "ExtraValues.Error",
-    "ExtraValues.List": "ExtraValues.List",
+    # QuoteStyle / ExtraValues / CsvStyle now live in _enums.py with the
+    # numbers their own `*-type` pages document.
 }
+
+
+# --------------------------------------------------------------------------
+# Row-set predicates, slicing, and schema - the Table.* gaps found by
+# checking the registry against the functions real queries actually use.
+# --------------------------------------------------------------------------
+
+
+def _table_contains(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.Contains", args, 2, 3)
+    table = _require_table(args[0])
+    row = _require_record(args[1])
+    return any(all(_m_equal(r.get(k), v) for k, v in row.items()) for r in table)
+
+
+def _table_position_of(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.PositionOf(table, row, occurrence)`` - -1 when absent, as M does."""
+    _arity("Table.PositionOf", args, 2, 4)
+    table = _require_table(args[0])
+    row = _require_record(args[1])
+    hits = [
+        index
+        for index, r in enumerate(table)
+        if all(_m_equal(r.get(k), v) for k, v in row.items())
+    ]
+    if not hits:
+        return -1
+    occurrence = args[2] if len(args) >= 3 else None
+    if occurrence is None or occurrence == 0:
+        return hits[0]
+    if occurrence == 1:
+        return hits[-1]
+    return hits
+
+
+def _row_predicate(name: str, predicate: Any, row: Any, ctx: _Ctx) -> bool:
+    """Run a row predicate, insisting on a logical result.
+
+    Table.SelectRows sets this convention: a predicate that returns a non
+    logical is a bug in the query, and coercing it would hide the bug behind
+    a plausible row count.
+    """
+    keep = ctx.invoke(predicate, [row], ctx)
+    if not isinstance(keep, bool):
+        raise EvalError(f"{name}: condition must return a logical value")
+    return keep
+
+
+def _table_matches_any_rows(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.MatchesAnyRows", args, 2)
+    table = _require_table(args[0])
+    return any(
+        _row_predicate("Table.MatchesAnyRows", args[1], row, ctx) for row in table
+    )
+
+
+def _table_matches_all_rows(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.MatchesAllRows", args, 2)
+    table = _require_table(args[0])
+    return all(
+        _row_predicate("Table.MatchesAllRows", args[1], row, ctx) for row in table
+    )
+
+
+def _table_remove_matching_rows(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.RemoveMatchingRows", args, 2, 3)
+    table = _require_table(args[0])
+    targets = [_require_record(r) for r in _require_list(args[1])]
+
+    def by_fields(row: Any, target: Any) -> bool:
+        return all(_m_equal(row.get(name), value) for name, value in target.items())
+
+    # The third argument was accepted and then dropped on the floor, so the
+    # docs' own example - removing a "widget" row from a table holding
+    # "Widget" under Comparer.OrdinalIgnoreCase - kept the row it was called
+    # to remove. A wrong table, and no error anywhere to say so.
+    matches: Callable[[Any, Any], bool] = by_fields
+    if len(args) == 3 and args[2] is not None:
+        matches = _row_equation_criteria_predicate(
+            args[2], ctx, "Table.RemoveMatchingRows"
+        )
+    return [row for row in table if not any(matches(row, target) for target in targets)]
+
+
+def _table_insert_rows(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.InsertRows", args, 3)
+    table = _require_table(args[0])
+    offset = _require_int(args[1])
+    if not 0 <= offset <= len(table):
+        raise EvalError(f"Table.InsertRows: offset {offset} is outside the table")
+    rows = [_require_record(r) for r in _require_list(args[2])]
+    return [*table[:offset], *rows, *table[offset:]]
+
+
+def _table_split_at(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.SplitAt(table, count)`` - the two halves, as a list of tables."""
+    _arity("Table.SplitAt", args, 2)
+    table = _require_table(args[0])
+    count = _require_int(args[1])
+    return [table[:count], table[count:]]
+
+
+def _table_alternate_rows(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.AlternateRows(table, offset, skip, take)``: drop then keep, repeating."""
+    _arity("Table.AlternateRows", args, 4)
+    table = _require_table(args[0])
+    offset, skip, take = (_require_int(a) for a in args[1:4])
+    if skip < 0 or take < 0:
+        raise EvalError("Table.AlternateRows: skip and take must not be negative")
+    kept = list(table[:offset])
+    index = offset
+    period = skip + take
+    if period == 0:
+        return kept + list(table[offset:])
+    while index < len(table):
+        index += skip
+        kept.extend(table[index : index + take])
+        index += take
+    return kept
+
+
+def _table_schema(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.Schema(table)`` - one row per column.
+
+    Only the fields this evaluator can actually determine are filled in. The
+    rest are null rather than guessed: a schema row claiming a precision or a
+    nominal type it never saw would be read as fact.
+    """
+    _arity("Table.Schema", args, 1)
+    table = _require_table(args[0])
+    rows = []
+    for position, name in enumerate(_column_order(table)):
+        kinds = {
+            _type_name(row.get(name)) for row in table if row.get(name) is not None
+        }
+        kind = kinds.pop() if len(kinds) == 1 else "any"
+        rows.append(
+            {
+                "Name": name,
+                "Position": position,
+                "TypeName": kind,
+                "Kind": kind,
+                "IsNullable": any(row.get(name) is None for row in table),
+                "NumericPrecision": None,
+                "NumericScale": None,
+                "NativeTypeName": None,
+                "Description": None,
+            }
+        )
+    return rows
+
+
+def _table_profile(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.Profile(table)`` - per-column summary statistics."""
+    _arity("Table.Profile", args, 1, 2)
+    table = _require_table(args[0])
+    rows = []
+    for name in _column_order(table):
+        values = [row.get(name) for row in table]
+        present = [v for v in values if v is not None]
+        numbers = [
+            v
+            for v in present
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        ordered = sorted(numbers) if numbers else []
+        rows.append(
+            {
+                "Column": name,
+                "Min": (
+                    min(ordered) if ordered else (min(present) if present else None)
+                ),
+                "Max": (
+                    max(ordered) if ordered else (max(present) if present else None)
+                ),
+                "Average": (sum(numbers) / len(numbers)) if numbers else None,
+                "StandardDeviation": _stdev(numbers),
+                "Count": len(values),
+                "NullCount": len(values) - len(present),
+                "DistinctCount": len({_hashable(v) for v in values}),
+            }
+        )
+    return rows
+
+
+def _stdev(numbers: list[Any]) -> Any:
+    if len(numbers) < 2:
+        return None
+    mean = sum(numbers) / len(numbers)
+    return (sum((n - mean) ** 2 for n in numbers) / (len(numbers) - 1)) ** 0.5
+
+
+def _hashable(value: Any) -> Any:
+    """A hashable stand-in, so DistinctCount can use a set on any column."""
+    if isinstance(value, (list, dict)):
+        return repr(value)
+    return value
+
+
+BUILTINS.update(
+    {
+        "Table.Contains": _table_contains,
+        "Table.PositionOf": _table_position_of,
+        "Table.MatchesAnyRows": _table_matches_any_rows,
+        "Table.MatchesAllRows": _table_matches_all_rows,
+        "Table.RemoveMatchingRows": _table_remove_matching_rows,
+        "Table.InsertRows": _table_insert_rows,
+        "Table.SplitAt": _table_split_at,
+        "Table.AlternateRows": _table_alternate_rows,
+        "Table.Schema": _table_schema,
+        "Table.Profile": _table_profile,
+    }
+)
+
+
+# --------------------------------------------------------------------------
+# Table.FindText / Table.PrefixColumns / Table.CombineColumns* / Table.Split /
+# Table.TransformRows - the 0.10.0 gap-fill batch (46 documented names this
+# package did not have). Grounded against learn.microsoft.com/en-us/
+# powerquery-m/<name-lowercased>, one page per function.
+# --------------------------------------------------------------------------
+
+
+def _table_find_text(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.FindText(table, text)`` - rows containing ``text`` anywhere.
+
+    Only text-typed cells are searched, with a case-sensitive substring
+    match. Microsoft's own page has exactly one worked example and it uses
+    an all-text table - it states no stringification rule for numbers/dates
+    and no case-sensitivity rule at all. Coercing every cell through a
+    Text.From-style conversion to widen the search would be inventing
+    behaviour this page never describes; the narrower, literal reading is
+    the safer wrong-to-be-caught choice. Pinned by a test naming this as a
+    choice, not a verified fact.
+    """
+    _arity("Table.FindText", args, 2)
+    table = _require_table(args[0])
+    text = _require_str(args[1])
+    return [
+        row
+        for row in table
+        if any(isinstance(v, str) and text in v for v in row.values())
+    ]
+
+
+def _table_prefix_columns(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.PrefixColumns", args, 2)
+    table = _require_table(args[0])
+    prefix = _require_str(args[1])
+    return [{f"{prefix}.{name}": value for name, value in row.items()} for row in table]
+
+
+def _table_columns_of_type(args: list[Any], ctx: _Ctx) -> Any:
+    """Refused - not approximated.
+
+    Microsoft's own worked example ascribes a DECLARED table type
+    (``type table[a=Number.Type, b=Text.Type]``) and matches ``listOfTypes``
+    against that declared type, independent of what the rows actually hold.
+    This evaluator's tables are plain ``list[dict[str, Any]]`` with no
+    per-column declared type attached (see the module docstring) - every
+    table here is implicitly ``any``-typed in the sense the real function
+    cares about. Checking each cell's *runtime* kind instead would silently
+    disagree with real Power Query on the ordinary case of an unascribed
+    table (e.g. every column of numbers would "match" ``type number`` here
+    but not in Power Query, where an unascribed column is typed ``any``) -
+    exactly the plausible-wrong-answer failure this package refuses to ship.
+    """
+    _arity("Table.ColumnsOfType", args, 2)
+    raise UnsupportedError(
+        "Table.ColumnsOfType: matches a column's DECLARED type, which this "
+        "evaluator's tables do not carry independent of their row data - "
+        "see the function's docstring for why a runtime-value guess would "
+        "silently disagree with real Power Query"
+    )
+
+
+def _table_combine_columns(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.CombineColumns(table, sourceColumns, combiner, column)``.
+
+    The combined column lands at the position of the FIRST source column,
+    and every source column is removed - not directly shown by Microsoft's
+    2-column worked example (which cannot distinguish a position among only
+    two total columns), but the same convention this file's own
+    ``Table.SplitColumn`` already uses for its inverse operation (replace
+    the source column(s) in place), applied here for consistency rather
+    than invented fresh.
+    """
+    _arity("Table.CombineColumns", args, 4)
+    table = _require_table(args[0])
+    source_columns = _field_name_list(args[1])
+    combiner = args[2]
+    new_column = _require_str(args[3])
+    if not source_columns:
+        raise EvalError("Table.CombineColumns: sourceColumns must not be empty")
+    header = _column_order(table)
+    for name in source_columns:
+        if table and name not in header:
+            raise EvalError(f"Table.CombineColumns: no such column: {name}")
+    if new_column != source_columns[0] and new_column in header:
+        raise EvalError(f"Table.CombineColumns: column already exists: {new_column}")
+    result: list[dict[str, Any]] = []
+    for row in table:
+        combined = ctx.invoke(combiner, [[row[name] for name in source_columns]], ctx)
+        new_row: dict[str, Any] = {}
+        for key in header:
+            if key == source_columns[0]:
+                new_row[new_column] = combined
+            elif key not in source_columns:
+                new_row[key] = row[key]
+        result.append(new_row)
+    return result
+
+
+def _table_combine_columns_to_record(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.CombineColumnsToRecord(table, newColumnName, sourceColumns, options?)``.
+
+    Microsoft's page has no worked example at all (Syntax + About only), so
+    two things are inferred rather than verified: source columns are
+    removed and the new column takes their first position - mirroring the
+    sibling ``Table.CombineColumns`` above, which this function is
+    otherwise identical to except for producing a record instead of running
+    a combiner. ``options`` (``DisplayNameColumn``/``TypeName``) are
+    presentation/data-load metadata ("used during data load to drive
+    behavior by the loading environment") with no stated effect on the
+    record's VALUE in a headless evaluator - validated, not applied.
+    """
+    _arity("Table.CombineColumnsToRecord", args, 3, 4)
+    table = _require_table(args[0])
+    new_column = _require_str(args[1])
+    source_columns = _field_name_list(args[2])
+    options = args[3] if len(args) == 4 else None
+    if options is not None:
+        remaining = dict(_require_record(options))
+        remaining.pop("DisplayNameColumn", None)
+        remaining.pop("TypeName", None)
+        if remaining:
+            raise UnsupportedError(
+                f"Table.CombineColumnsToRecord: option(s) {sorted(remaining)}"
+            )
+    if not source_columns:
+        raise EvalError("Table.CombineColumnsToRecord: sourceColumns must not be empty")
+    header = _column_order(table)
+    for name in source_columns:
+        if table and name not in header:
+            raise EvalError(f"Table.CombineColumnsToRecord: no such column: {name}")
+    if new_column != source_columns[0] and new_column in header:
+        raise EvalError(
+            f"Table.CombineColumnsToRecord: column already exists: {new_column}"
+        )
+    result: list[dict[str, Any]] = []
+    for row in table:
+        record = {name: row[name] for name in source_columns}
+        new_row: dict[str, Any] = {}
+        for key in header:
+            if key == source_columns[0]:
+                new_row[new_column] = record
+            elif key not in source_columns:
+                new_row[key] = row[key]
+        result.append(new_row)
+    return result
+
+
+def _table_split(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.Split(table, pageSize)`` - a list of tables, ``pageSize`` rows
+    each; the last chunk is short rather than padded or errored (Microsoft's
+    own 5-rows/pageSize=2 worked example ends in a 1-row table)."""
+    _arity("Table.Split", args, 2)
+    table = _require_table(args[0])
+    page_size = _require_int(args[1])
+    if page_size <= 0:
+        raise EvalError("Table.Split: pageSize must be a positive number")
+    return [table[i : i + page_size] for i in range(0, len(table), page_size)]
+
+
+def _table_transform_rows(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.TransformRows(table, transform)`` - a LIST, not a table
+    (List.Transform over the table's rows-as-records; Microsoft's own two
+    examples return a bare list of scalars and a bare list of records,
+    never a table)."""
+    _arity("Table.TransformRows", args, 2)
+    table = _require_table(args[0])
+    transform = args[1]
+    return [ctx.invoke(transform, [row], ctx) for row in table]
+
+
+# --------------------------------------------------------------------------
+# Table.AddKey / Table.Keys / Table.ReplaceKeys / Table.PartitionKey /
+# Table.ReplacePartitionKey - value-level metadata attached to a table.
+#
+# Real Power Query keys/partition-keys are declared on a table's static
+# TYPE. This evaluator's tables are plain ``list[dict[str, Any]]`` with no
+# type object attached at all (see the module docstring) - there is no
+# existing channel to store "this table has these keys" independent of its
+# rows. Rather than fabricate connector/type-system behaviour this
+# evaluator cannot have, ``_KeyedTable`` attaches the metadata to the
+# specific list OBJECT ``Table.AddKey``/``Table.ReplaceKeys``/
+# ``Table.ReplacePartitionKey`` return; the getters read it off the object
+# they are given. Metadata does NOT propagate through an unrelated
+# transform building a fresh list (Table.Sort, Table.SelectRows, ...) -
+# nothing documented claims it should, and this evaluator has no type
+# checker to justify inventing that propagation. An ordinary list is simply
+# "no keys declared" / "no partition key declared", exactly like a table
+# Table.AddKey was never called on. Verified against learn.microsoft.com's
+# own worked examples for Table.AddKey/Table.Keys/Table.ReplaceKeys (all
+# three round-trip through a plain ``Table.FromRecords`` table with no
+# connector involved, confirming this is a value-level operation, not a
+# folding/connector one) - Table.PartitionKey/Table.ReplacePartitionKey have
+# no worked example on Microsoft's site at all, so their opaque-list
+# storage is a deliberate, narrower choice: store exactly what is given,
+# interpret nothing, since no documented function is ever shown reading the
+# partition key's internal shape.
+# --------------------------------------------------------------------------
+
+
+class _KeyedTable(list[dict[str, Any]]):
+    """A table value that also carries AddKey/ReplaceKeys/
+    ReplacePartitionKey metadata. See the section banner above."""
+
+    __slots__ = ("pq_keys", "pq_partition_key")
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__(rows)
+        self.pq_keys: list[dict[str, Any]] = []
+        self.pq_partition_key: Any = None
+
+
+def _key_spec_list(value: Any, what: str) -> list[dict[str, Any]]:
+    """``{[Columns = {...}, Primary = true/false], ...}`` - the exact shape
+    ``Table.Keys`` returns and ``Table.ReplaceKeys`` accepts back, per
+    Microsoft's own worked examples for both."""
+    specs = _require_list(value)
+    result: list[dict[str, Any]] = []
+    for item in specs:
+        record = _require_record(item)
+        if "Columns" not in record or "Primary" not in record:
+            raise EvalError(
+                f"{what}: expected a list of [Columns = ..., Primary = ...] records"
+            )
+        columns = _field_name_list(record["Columns"])
+        primary = record["Primary"]
+        if not isinstance(primary, bool):
+            raise EvalError(f"{what}: Primary must be a logical value")
+        result.append({"Columns": columns, "Primary": primary})
+    return result
+
+
+def _table_add_key(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.AddKey", args, 3)
+    rows = _require_table(args[0])
+    columns = _field_name_list(args[1])
+    is_primary = args[2]
+    if not isinstance(is_primary, bool):
+        raise EvalError("Table.AddKey: isPrimary must be a logical value")
+    result = _KeyedTable(rows)
+    if isinstance(rows, _KeyedTable):
+        result.pq_keys = list(rows.pq_keys)
+        result.pq_partition_key = rows.pq_partition_key
+    result.pq_keys.append({"Columns": columns, "Primary": is_primary})
+    return result
+
+
+def _table_keys(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.Keys", args, 1)
+    rows = _require_table(args[0])
+    if isinstance(rows, _KeyedTable):
+        return list(rows.pq_keys)
+    return []
+
+
+def _table_replace_keys(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.ReplaceKeys", args, 2)
+    rows = _require_table(args[0])
+    keys = _key_spec_list(args[1], "Table.ReplaceKeys")
+    result = _KeyedTable(rows)
+    if isinstance(rows, _KeyedTable):
+        result.pq_partition_key = rows.pq_partition_key
+    result.pq_keys = keys
+    return result
+
+
+def _table_partition_key(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.PartitionKey", args, 1)
+    rows = _require_table(args[0])
+    if isinstance(rows, _KeyedTable):
+        return rows.pq_partition_key
+    return None
+
+
+def _table_replace_partition_key(args: list[Any], ctx: _Ctx) -> Any:
+    _arity("Table.ReplacePartitionKey", args, 2)
+    rows = _require_table(args[0])
+    partition_key = args[1]
+    if partition_key is not None and not isinstance(partition_key, list):
+        raise EvalError(
+            "Table.ReplacePartitionKey: partitionKey must be a list or null"
+        )
+    result = _KeyedTable(rows)
+    if isinstance(rows, _KeyedTable):
+        result.pq_keys = list(rows.pq_keys)
+    result.pq_partition_key = partition_key
+    return result
+
+
+def _table_from_partitions(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.FromPartitions(partitionColumn, partitions, partitionColumnType?)``.
+
+    ``partitions`` is a list of ``{value, table}`` pairs; each pair's rows
+    are flattened into the result with ``partitionColumn`` = that pair's
+    value added to every row. Nesting (a partition's own table built by a
+    recursive ``Table.FromPartitions`` call) needs no special handling here
+    - it is just an M-level function call producing an ordinary table by
+    the time this function sees it. Verified against Microsoft's own
+    3-level nested worked example (Year -> Month -> Day), which this
+    reasoning reproduces exactly.
+    """
+    _arity("Table.FromPartitions", args, 2, 3)
+    column = _require_str(args[0])
+    partitions = _require_list(args[1])
+    if len(args) == 3 and args[2] is not None:
+        from ._type import _MType
+
+        if not isinstance(args[2], _MType):
+            raise EvalError(
+                "Table.FromPartitions: expected a type value for "
+                f"partitionColumnType, got {_type_name(args[2])}"
+            )
+        # "The type of the column defaults to any, but can be specified" -
+        # a type ASCRIPTION, with no worked example showing it coerce
+        # values (unlike Table.AddColumn's 4th argument, documented
+        # elsewhere as an active TransformColumnTypes-style conversion).
+        # Validated, not applied - inventing a coercion this page never
+        # describes would be worse than a no-op.
+    result: list[dict[str, Any]] = []
+    for entry in partitions:
+        pair = _require_list(entry)
+        if len(pair) != 2:
+            raise EvalError(
+                "Table.FromPartitions: each partition must be a {value, table} pair"
+            )
+        value, subtable = pair
+        for row in _require_table(subtable):
+            if column in row:
+                raise EvalError(
+                    f"Table.FromPartitions: column already exists: {column}"
+                )
+            new_row = dict(row)
+            new_row[column] = value
+            result.append(new_row)
+    return result
+
+
+def _table_partition(args: list[Any], ctx: _Ctx) -> Any:
+    """``Table.Partition(table, column, groups, hash)`` - splits ``table``
+    into ``groups`` tables by ``hash(row[column]) mod groups``. Verified
+    against Microsoft's own worked example (4 rows, 2 groups, identity
+    hash)."""
+    _arity("Table.Partition", args, 4)
+    table = _require_table(args[0])
+    column = _require_str(args[1])
+    groups = _require_int(args[2])
+    if groups < 1:
+        raise EvalError("Table.Partition: groups must be at least 1")
+    hash_fn = args[3]
+    buckets: list[list[dict[str, Any]]] = [[] for _ in range(groups)]
+    for row in table:
+        if column not in row:
+            raise EvalError(f"Table.Partition: no such column: {column}")
+        hash_value = _require_int(ctx.invoke(hash_fn, [row[column]], ctx))
+        buckets[hash_value % groups].append(row)
+    return buckets
+
+
+def _table_approximate_row_count(args: list[Any], ctx: _Ctx) -> Any:
+    """Refused - not approximated.
+
+    Microsoft's own page: "Returns the approximate number of rows in the
+    table, or an error if the data source doesn't support approximation."
+    Approximation is a stated DATA-SOURCE capability (the page's own
+    example is a SQL cardinality estimate). An in-memory, connector-less
+    table has no such capability by construction, so the documented answer
+    for this evaluator is the error branch, not ``Table.RowCount``'s exact
+    count silently relabeled as an approximate one.
+    """
+    _arity("Table.ApproximateRowCount", args, 1)
+    raise UnsupportedError(
+        "Table.ApproximateRowCount: the underlying data source does not "
+        "support approximation (pqtools has no connector to ask, and "
+        "Microsoft's own docs define exactly this case as an error - "
+        "returning Table.RowCount's exact count under an 'approximate' "
+        "label would be the plausible-wrong-answer this package refuses "
+        "to ship)"
+    )
+
+
+def _table_partition_values(args: list[Any], ctx: _Ctx) -> Any:
+    """Refused - not approximated.
+
+    Microsoft's own page: "Returns information about how a table is
+    partitioned. A table is returned where each column is a partition
+    column in the original table." This describes a data SOURCE's physical
+    partitioning scheme (e.g. a partitioned SQL/Delta table) - it is a
+    different concept from this file's own ``Table.Partition`` (a pure,
+    in-memory hash-split with no partition metadata attached to its output)
+    or ``Table.ReplacePartitionKey`` (an opaque, uninterpreted value). There
+    is no connector here to report a physical partitioning scheme from.
+    """
+    _arity("Table.PartitionValues", args, 1)
+    raise UnsupportedError(
+        "Table.PartitionValues: reads a data source's physical partitioning "
+        "scheme, which this evaluator's in-memory tables do not have and no "
+        "connector here could ever produce"
+    )
+
+
+def _table_stop_folding(args: list[Any], ctx: _Ctx) -> Any:
+    # "Prevents any downstream operations from being run against the
+    # original source" - this evaluator never folds anything to begin with
+    # (always eager, no connector to fold work into), so "folding stops
+    # here" is already, vacuously true for every table value it holds.
+    # Identity is the honest answer, not an approximation of one - the
+    # same argument Table.Buffer makes above for the same reason. Like
+    # Table.Buffer, this deliberately does NOT preserve _KeyedTable
+    # metadata (keys/partition key never propagate through an unrelated
+    # transform - see the class docstring above).
+    _arity("Table.StopFolding", args, 1)
+    return list(_require_table(args[0]))
+
+
+BUILTINS.update(
+    {
+        "Table.FindText": _table_find_text,
+        "Table.PrefixColumns": _table_prefix_columns,
+        "Table.ColumnsOfType": _table_columns_of_type,
+        "Table.CombineColumns": _table_combine_columns,
+        "Table.CombineColumnsToRecord": _table_combine_columns_to_record,
+        "Table.Split": _table_split,
+        "Table.TransformRows": _table_transform_rows,
+        "Table.AddKey": _table_add_key,
+        "Table.Keys": _table_keys,
+        "Table.ReplaceKeys": _table_replace_keys,
+        "Table.PartitionKey": _table_partition_key,
+        "Table.ReplacePartitionKey": _table_replace_partition_key,
+        "Table.FromPartitions": _table_from_partitions,
+        "Table.Partition": _table_partition,
+        "Table.ApproximateRowCount": _table_approximate_row_count,
+        "Table.PartitionValues": _table_partition_values,
+        "Table.StopFolding": _table_stop_folding,
+    }
+)

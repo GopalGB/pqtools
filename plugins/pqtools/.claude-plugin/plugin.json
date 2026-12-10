@@ -1,0 +1,19 @@
+{
+  "name": "pqtools",
+  "version": "0.11.0",
+  "description": "Run, lint and format Power Query M (Power BI, Excel, Fabric) without Power BI - an MCP server plus a skill that teaches Claude to write M that actually runs.",
+  "author": {
+    "name": "Gopal Bagaswar",
+    "url": "https://github.com/GopalGB"
+  },
+  "homepage": "https://github.com/GopalGB/pqtools",
+  "repository": "https://github.com/GopalGB/pqtools",
+  "license": "MIT",
+  "keywords": ["power-query", "power-bi", "m-language", "excel", "fabric", "mcp", "linter", "formatter"],
+  "mcpServers": {
+    "pqtools": {
+      "command": "uvx",
+      "args": ["pqtools", "mcp"]
+    }
+  }
+}

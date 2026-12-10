@@ -41,7 +41,63 @@ from typing import Any
 from . import core
 from .core import FileSnapshot, MQueryError
 
+# The ZIP containers THIS module opens. `.pbip` is deliberately absent: it is
+# a directory-based project, not a zip, so the reader/writer below must not
+# treat it as one. Callers asking the broader question "is this path a
+# container rather than a bare .pq" want `is_container` instead.
 _CONTAINER_SUFFIXES = (".xlsx", ".pbix", ".pbit")
+# The largest single zip member read, decompressed. The container itself is
+# capped by size on disk, but a few MiB of zeros can declare gigabytes; a
+# review drove `pq list` to 3 GB of memory with a 1.5 MB .pbix. Generous,
+# because a real workbook's sheet XML can be large; `zipfile` stops reading
+# a member at its declared size, so checking that size is enough.
+_MAX_MEMBER_BYTES = 256 * 1024 * 1024
+PROJECT_SUFFIXES = frozenset({*_CONTAINER_SUFFIXES, ".pbip"})
+
+
+def is_container(path: Path) -> bool:
+    """True when `path` holds queries rather than being one.
+
+    A `.pbip` project is a directory, hence the `is_dir()` arm.
+    """
+    return path.suffix.lower() in PROJECT_SUFFIXES or path.is_dir()
+
+
+def member_expression(member_text: str) -> str:
+    """Strip a :func:`split_shared` value down to its expression.
+
+    `member_text` is always ``shared NAME = <expr>;`` (or without the
+    trailing ``;`` in a malformed document) - a full section member, not a
+    standalone expression `evaluate()` can parse on its own, since ``shared``
+    is only valid inside a ``section``. Wrapping it in a throwaway section
+    and re-parsing locates the exact token span of ``<expr>`` without ever
+    guessing at raw text offsets - safe even if a quoted member name like
+    ``#"a = b"`` contains an ``=`` character.
+
+    It lives here, beside `split_shared`, because `split_shared` is what
+    produces the strings it takes apart. It was briefly copied into two
+    modules while they were built in parallel; two copies of a parser-driven
+    span calculation is exactly the thing that drifts.
+    """
+    prefix = "section S; "
+    wrapped = prefix + member_text
+    try:
+        parsed = core.parse(wrapped)
+    except MQueryError as error:
+        raise MQueryError(f"unable to isolate member expression: {error}") from error
+    tokens = parsed["tokens"]
+    equal_index = next(
+        (index for index, token in enumerate(tokens) if token["kind"] == "Equal"),
+        None,
+    )
+    if equal_index is None:
+        raise MQueryError("unable to isolate member expression: no '=' found")
+    start = int(tokens[equal_index]["end"])
+    last = tokens[-1]
+    end = int(last["start"]) if last["kind"] == "Semicolon" else int(last["end"])
+    return wrapped[start:end].strip()
+
+
 _SEGMENT_NAMES = ("packageParts", "permissions", "metadata", "permissionBindings")
 _XML_DATAMASHUP = re.compile(
     r"<(?:[\w.\-]+:)?DataMashup\b[^>]*>(.*?)</(?:[\w.\-]+:)?DataMashup>",
@@ -156,6 +212,29 @@ def _pack_blob(blob: MashupBlob) -> bytes:
     return b"".join(parts)
 
 
+class _MemberTooLarge(ContainerError):
+    pass
+
+
+def _read_member(
+    archive: zipfile.ZipFile,
+    member: str | zipfile.ZipInfo,
+    container_name: str,
+    limit: int | None = None,
+) -> bytes:
+    """`archive.read(member)`, refused if it declares more than `limit` bytes
+    (`_MAX_MEMBER_BYTES` unless given)."""
+    if limit is None:
+        limit = _MAX_MEMBER_BYTES
+    info = member if isinstance(member, zipfile.ZipInfo) else archive.getinfo(member)
+    if info.file_size > limit:
+        raise _MemberTooLarge(
+            f"{container_name}: {info.filename} would decompress to "
+            f"{info.file_size} bytes, over the {limit}-byte limit"
+        )
+    return archive.read(info)
+
+
 def _section1_text(package_parts: bytes, container_name: str) -> str:
     try:
         inner = zipfile.ZipFile(io.BytesIO(package_parts))
@@ -167,7 +246,7 @@ def _section1_text(package_parts: bytes, container_name: str) -> str:
         raise ContainerError(
             f"{container_name}: DataMashup inner zip has no Formulas/Section1.m"
         )
-    raw = inner.read("Formulas/Section1.m")
+    raw = _read_member(inner, "Formulas/Section1.m", container_name, core.MAX_BYTES)
     try:
         return raw.decode("utf-8", "strict")
     except UnicodeDecodeError as error:
@@ -188,7 +267,9 @@ def _locate(data: bytes, container_name: str) -> _Located:
         if "DataMashup" not in PurePosixPath(name).name:
             continue
         try:
-            blob = _parse_blob(archive.read(name), container_name)
+            blob = _parse_blob(
+                _read_member(archive, name, container_name), container_name
+            )
             m_text = _section1_text(blob.package_parts, container_name)
         except ContainerError as error:
             direct_error = error
@@ -199,7 +280,12 @@ def _locate(data: bytes, container_name: str) -> _Located:
     for name in names:
         if not name.lower().endswith(".xml"):
             continue
-        xml_bytes = archive.read(name)
+        try:
+            xml_bytes = _read_member(archive, name, container_name)
+        except _MemberTooLarge:
+            # Searched for an embedded DataMashup only; a part this large is
+            # a sheet, not the small customXml item that holds one.
+            continue
         try:
             xml_text, xml_codec, bom_length = _decode_xml(xml_bytes)
         except (UnicodeDecodeError, LookupError):
@@ -249,7 +335,10 @@ def _replace_zip_member(
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as source:
             infos = source.infolist()
-            contents = {info.filename: source.read(info) for info in infos}
+            contents = {
+                info.filename: _read_member(source, info, container_name)
+                for info in infos
+            }
     except zipfile.BadZipFile as error:
         raise ContainerError(f"{container_name}: not a zip archive") from error
     if member not in contents:
@@ -314,38 +403,71 @@ def _read_pbip(path: Path) -> list[QuerySection]:
     return sections
 
 
-def split_shared(section_source: str, container: str = "<string>") -> dict[str, str]:
-    """Split a section document into its ``shared Name = ...;`` members.
+@dataclass(frozen=True, init=False)
+class ParsedSection:
+    """A section document and the parse OF THAT document, bound together.
 
-    Uses the pinned parser (`core.parse`), not a regex, so nested braces,
-    parens, strings and comments never confuse the split: walks the token
-    stream for ``shared`` followed by an identifier, then slices by token
-    offsets out to the matching top-level semicolon.
+    Built one way only: from a source, which is parsed here. There is no
+    second argument, so a parse of some OTHER document cannot be paired with
+    this source - handed one, the token-offset slices in `members()` returned
+    text the document does not contain. `dataclasses.replace()` is
+    unavailable by the same design; a different source is a different object.
+
+    Rounds 34-36 arrived at this in three steps, two of them wrong; the record
+    is in `.planning/AUDIT-2026-09-05-CLOSEOUT.md` rather than here.
     """
+
+    source: str
+    parsed: dict[str, Any]
+
+    def __init__(self, section_source: str) -> None:
+        """Parse `section_source`. Raises whatever `core.parse` raises."""
+        object.__setattr__(self, "source", section_source)
+        object.__setattr__(self, "parsed", core.parse(section_source))
+
+    def members(self) -> dict[str, str]:
+        """Split into ``shared Name = ...;`` members.
+
+        Uses the pinned parser, not a regex, so nested braces, parens, strings
+        and comments never confuse the split: walks the token stream for
+        ``shared`` followed by an identifier, then slices by token offsets out
+        to the matching top-level semicolon.
+        """
+        tokens: list[dict[str, Any]] = self.parsed["tokens"]
+        # `core._bridge` strips a leading BOM before the parser sees the text,
+        # so every token offset is relative to the BOM-less source. Slicing
+        # the original with them shifted each member one character: on a
+        # Power Query SDK connector (every one of which starts with a BOM)
+        # `pq list` named members that `pq show/eval --member` then could
+        # not parse.
+        text = self.source.removeprefix("﻿")
+        members: dict[str, str] = {}
+        depth = 0
+        for index, token in enumerate(tokens):
+            kind = token["kind"]
+            if kind in _OPENERS:
+                depth += 1
+            elif kind in _CLOSERS:
+                depth -= 1
+            elif (
+                depth == 0
+                and kind == "KeywordShared"
+                and index + 1 < len(tokens)
+                and tokens[index + 1]["kind"] == "Identifier"
+            ):
+                start = int(token["start"])
+                end = _member_end(tokens, index)
+                name = core.unquote_identifier(str(tokens[index + 1]["text"]))
+                members[name] = text[start:end]
+        return members
+
+
+def split_shared(section_source: str, container: str = "<string>") -> dict[str, str]:
+    """Split a section document into its ``shared Name = ...;`` members."""
     try:
-        parsed = core.parse(section_source)
+        return ParsedSection(section_source).members()
     except MQueryError as error:
         raise ContainerError(f"{container}: {error.message}") from error
-    tokens: list[dict[str, Any]] = parsed["tokens"]
-    members: dict[str, str] = {}
-    depth = 0
-    for index, token in enumerate(tokens):
-        kind = token["kind"]
-        if kind in _OPENERS:
-            depth += 1
-        elif kind in _CLOSERS:
-            depth -= 1
-        elif (
-            depth == 0
-            and kind == "KeywordShared"
-            and index + 1 < len(tokens)
-            and tokens[index + 1]["kind"] == "Identifier"
-        ):
-            start = int(token["start"])
-            end = _member_end(tokens, index)
-            name = core.unquote_identifier(str(tokens[index + 1]["text"]))
-            members[name] = section_source[start:end]
-    return members
 
 
 def _member_end(tokens: list[dict[str, Any]], shared_index: int) -> int:

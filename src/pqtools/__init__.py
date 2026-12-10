@@ -1,5 +1,6 @@
 """Typed offline tooling for Power Query M source."""
 
+from .builtins._shared import DeferredTable
 from .containers import (
     ContainerError,
     QuerySection,
@@ -24,15 +25,19 @@ from .core import (
     update_file,
 )
 from .evaluate import EvalError, UnsupportedError, evaluate
+from .export import ExportRefusal, PqFile, open, to_arrow, to_pandas, to_parquet
 
 __all__ = [
     "AdapterError",
+    "DeferredTable",
     "EvalError",
     "ContainerError",
     "Diagnostic",
+    "ExportRefusal",
     "MQueryError",
     "NodeError",
     "ParseError",
+    "PqFile",
     "QuerySection",
     "RenameRefusal",
     "SafeWriteError",
@@ -41,11 +46,15 @@ __all__ = [
     "dependencies",
     "evaluate",
     "format_source",
+    "open",
     "parse",
     "read_sections",
     "rename",
     "replace_source",
     "split_shared",
+    "to_arrow",
+    "to_pandas",
+    "to_parquet",
     "update_file",
     "write_sections",
 ]
