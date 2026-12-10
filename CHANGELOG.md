@@ -72,6 +72,9 @@ Found by the first CI run of the 0.10.0 code on Windows:
   so it failed before printing anything; the release workflow had the same
   step. Both now install pytest into the floor venv and print the floor logs
   even when the step fails.
+- `scripts/floor_digest.sh` needed Perl's `shasum`, which Git for Windows does
+  not ship. It now falls back to `sha256sum`, normalised so the digest is the
+  same whichever tool computed it.
 
 ## 0.10.0 - tagged 2026-09-15, never published
 

@@ -21,7 +21,8 @@
 # that, because the untracked file is still there afterwards. An untracked
 # file in scope is therefore a refusal, not an input.
 #
-# Exit: 0 ok · 2 bad usage · 64 untracked file in scope · 65 empty scope.
+# Exit: 0 ok · 2 bad usage · 64 untracked file in scope · 65 empty scope ·
+# 69 no SHA-256 tool.
 #
 # Usage gets its own code and is checked FIRST. Both used to be 64 with the
 # scan running first, so `floor_digest.sh --bogus` reported "untracked file(s)
@@ -76,10 +77,27 @@ fi
 
 case "${1-}" in
 "")
+    # shasum (Perl) is on macOS and on Linux runners; Git for Windows ships
+    # only coreutils' sha256sum, and every digest test failed there with
+    # "shasum: command not found". Both print `<hex>  <path>` per file, but a
+    # Windows build of sha256sum may mark the binary read as `<hex> *<path>`,
+    # so that form is rewritten to the two-space one: the digest must not
+    # depend on which tool computed it, or one tree reads as stale on one
+    # host and fresh on another.
+    if command -v shasum >/dev/null 2>&1; then
+        sha256=(shasum -a 256)
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha256=(sha256sum)
+    else
+        echo "floor_digest: neither shasum nor sha256sum is installed" >&2
+        exit 69
+    fi
     # -z, then sort -z: a newline in a path would otherwise split one name
     # into two and change the digest without changing the tree.
     git ls-files -z -- "${SCOPE[@]}" \
-        | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1
+        | sort -z | xargs -0 "${sha256[@]}" \
+        | sed -E 's/^([0-9a-f]{64}) \*/\1  /' \
+        | "${sha256[@]}" | cut -d' ' -f1
     ;;
 --files)
     # Already counted above, the NUL-separator way. `wc -l` disagreed with the

@@ -1491,6 +1491,12 @@ def test_an_unreadable_directory_makes_the_header_refuse(tmp_path: Path) -> None
     (locked / "inside.txt").write_text("content\n", encoding="utf-8")
     locked.chmod(0o000)
     try:
+        if os.access(locked, os.R_OK):
+            # Windows maps chmod 000 to the read-only attribute, which a
+            # directory listing ignores - the same position root is in above.
+            # Checked, not assumed by platform name: no unreadable directory,
+            # nothing for add -A to drop.
+            pytest.skip("chmod 000 left the directory readable on this host")
         script = (
             Path(__file__).resolve().parent.parent / "scripts" / "gate_provenance.sh"
         )
@@ -3367,6 +3373,40 @@ def test_the_freshness_check_ignores_an_untracked_stray_log(tmp_path: Path) -> N
     result = _freshness(repo)
     assert result.returncode == 0, result.stdout + result.stderr
     assert log.name in result.stdout, result.stdout
+
+
+def test_the_digest_is_the_same_whichever_sha256_tool_computes_it(
+    tmp_path: Path,
+) -> None:
+    """Git for Windows has no `shasum`, so `floor_digest.sh` falls back to
+    `sha256sum` there. A digest that depended on the tool would make one tree
+    read as stale on one host and fresh on another - so run the real script
+    once with `shasum` available and once with only `sha256sum` on PATH."""
+    tools = {name: shutil.which(name) for name in ("shasum", "sha256sum")}
+    if not all(tools.values()):
+        pytest.skip(f"needs both tools on PATH to compare them: {tools}")
+    repo = _freshness_repo(tmp_path / "repo")
+    with_shasum = _fixture_digest(repo)
+
+    only_sha256sum = tmp_path / "bin"
+    only_sha256sum.mkdir()
+    for name in ("git", "sort", "xargs", "sed", "cut", "tr", "wc", "sha256sum"):
+        found = shutil.which(name)
+        assert found, name
+        (only_sha256sum / name).symlink_to(found)
+    env = {**_git_env(), "PATH": str(only_sha256sum)}
+    assert shutil.which("shasum", path=env["PATH"]) is None
+    without_shasum = subprocess.run(
+        [_BASH, str(repo / "scripts" / "floor_digest.sh")],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    ).stdout.strip()
+
+    assert re.fullmatch(r"[0-9a-f]{64}", with_shasum), with_shasum
+    assert without_shasum == with_shasum
 
 
 def test_the_digest_refuses_a_second_word(tmp_path: Path) -> None:
