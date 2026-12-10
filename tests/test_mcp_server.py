@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -89,12 +90,17 @@ def test_eval_runs_a_real_power_bi_query_with_its_source_bound() -> None:
 
 
 def test_eval_without_bind_names_the_way_forward() -> None:
-    # The authoring machine's path is outside every root. The refusal must
-    # point at `bind` - the real fix - not only at widening the roots.
+    # The query reads C:\Users\Analyst\..., the authoring machine's path.
+    # On Windows that is absolute and outside the root, so it is refused; on
+    # Linux and macOS it is a relative name, which resolves under the first
+    # root and is not there. Either way the error must point at `bind` - the
+    # real fix - not only at widening the roots. (This test used to expect
+    # the refusal everywhere only because a relative path resolved against
+    # the test process's working directory.)
     message = _fails(
         _server(_REALWORLD),
         "pq_eval",
-        "M_IO_BLOCKED",
+        "M_IO_BLOCKED" if os.name == "nt" else "M_EVAL_ERROR",
         path=str(_REALWORLD / "02_group_and_aggregate" / "query.pq"),
     )
     assert "bind" in message
@@ -381,7 +387,10 @@ def test_long_output_is_cut_and_says_so() -> None:
 
 
 def _session(
-    root: Path, lines: list[str], cwd: Path | None = None
+    root: Path,
+    lines: list[str],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Run the real server process on `lines`; return every reply it wrote."""
     completed = subprocess.run(
@@ -391,12 +400,17 @@ def _session(
         timeout=120,
         check=False,
         cwd=cwd,
+        env=env,
     )
     assert completed.returncode == 0, completed.stderr.decode()
     # Every byte on stdout is protocol: one JSON value per line, nothing else.
     out = completed.stdout.decode("utf-8")
     assert out.endswith("\n")
-    return [json.loads(line) for line in out.splitlines()]
+    return [json.loads(line, parse_constant=_not_json) for line in out.splitlines()]
+
+
+def _not_json(name: str) -> Any:
+    raise AssertionError(f"the server wrote {name}, which is not JSON")
 
 
 def test_a_full_stdio_session(tmp_path: Path) -> None:
@@ -512,10 +526,15 @@ def test_no_single_message_ends_the_session(tmp_path: Path) -> None:
         call(4, "pq_eval", {"source": "Character.FromNumber(55296)"}),
         call(5, ["pq_eval"], {}),
         '{"jsonrpc":"2.0","id":6,"result":{}}',
+        '{"jsonrpc":"2.0","id":NaN,"method":"ping"}',
         '{"jsonrpc":"2.0","id":7,"method":"ping"}',
     ]
-    replies = {json.dumps(r.get("id")): r for r in _session(tmp_path, lines)}
-    assert replies["null"]["error"]["code"] == mcp_server.PARSE_ERROR
+    written = _session(tmp_path, lines)
+    # Both the over-deep line and the NaN id are parse errors, id null. The
+    # NaN one was echoed back as a bare `NaN`, which `_session` now refuses.
+    unparsed = [r for r in written if r.get("id") is None]
+    assert [r["error"]["code"] for r in unparsed] == [mcp_server.PARSE_ERROR] * 2
+    replies = {json.dumps(r.get("id")): r for r in written}
     assert replies[json.dumps("\ud800")]["result"] == {}
     assert replies["3"]["error"]["code"] == mcp_server.METHOD_NOT_FOUND
     assert replies["4"]["result"]["isError"] is False
@@ -548,6 +567,35 @@ def test_relative_paths_inside_m_resolve_against_the_first_root(
     assert reply["result"]["isError"] is False, reply
     text = json.loads(reply["result"]["content"][0]["text"])["result"]
     assert text.startswith("a,b")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a relative program path is POSIX")
+def test_a_relative_mquery_node_still_names_the_same_node(
+    jail: Path, tmp_path: Path
+) -> None:
+    """The server used to `chdir` into the first root, so MQUERY_NODE given
+    as a path relative to where it was started then named nothing, and every
+    tool that parses M failed. Relative M paths are anchored to the root
+    instead, and the working directory is left alone.
+
+    Positive control: with the `chdir` back, `pq_format` fails with a
+    NodeError.
+    """
+    node = shutil.which("node")
+    if node is None:  # pragma: no cover - the suite needs node anyway
+        pytest.skip("node is not on PATH")
+    started_in = tmp_path / "started-in"
+    (started_in / "bin").mkdir(parents=True)
+    (started_in / "bin" / "node").symlink_to(node)
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "pq_format", "arguments": {"source": "let a=1 in a"}},
+    }
+    env = {**os.environ, "MQUERY_NODE": "bin/node"}
+    (reply,) = _session(jail, [json.dumps(request)], cwd=started_in, env=env)
+    assert reply["result"]["isError"] is False, reply
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
@@ -663,3 +711,69 @@ def test_a_zip_member_that_would_decompress_past_the_limit_is_refused(
         _server(tmp_path), "pq_list_queries", "M_CONTAINER_ERROR", path="bomb.pbix"
     )
     assert "over the 1000-byte limit" in message
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("via", ["path", "bind"])
+def test_a_directory_swapped_after_the_check_does_not_lead_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via: str
+) -> None:
+    """A tool's `path` or `bind` file was checked by name and read later, so
+    a DIRECTORY on that path swapped for a symlink in between led out of the
+    root (a review leaked the outside file in about a quarter of 2,000 raced
+    calls). The swap is forced here: `root/d` is the inside folder whenever a
+    path under it is checked, and the outside one the moment the check
+    returns.
+
+    Positive control: before reads were checked by descriptor, both return
+    the outside file's text.
+    """
+    root, inside, outside = (
+        tmp_path / "root",
+        tmp_path / "root" / "real",
+        tmp_path / "out",
+    )
+    inside.mkdir(parents=True)
+    outside.mkdir()
+    for folder, word in ((inside, "inside"), (outside, "TOPSECRET")):
+        (folder / "f.pq").write_text(f"let {word} = 1 in {word}", encoding="utf-8")
+        (folder / "f.csv").write_text(f"a\n{word}\n", encoding="utf-8")
+    link = root / "d"
+
+    def point(target: Path) -> None:
+        link.unlink(missing_ok=True)
+        link.symlink_to(target, target_is_directory=True)
+
+    try:
+        point(inside)
+    except OSError:  # pragma: no cover - Windows without the privilege
+        pytest.skip("cannot create symlinks here")
+    real_check = IOPolicy.check_file
+
+    def racing_check(self: IOPolicy, path: Any, *, what: str) -> None:
+        swapped = str(path).startswith(str(link))
+        if swapped:
+            point(inside)
+        real_check(self, path, what=what)
+        if swapped:
+            point(outside)
+
+    monkeypatch.setattr(IOPolicy, "check_file", racing_check)
+    server = _server(root)
+    if via == "path":
+        message = _fails(server, "pq_format", "M_IO_BLOCKED", path="d/f.pq")
+    else:
+        message = _fails(
+            server, "pq_eval", "M_IO_BLOCKED", source="S", bind={"S": "d/f.csv"}
+        )
+    assert "TOPSECRET" not in message
+
+
+def test_a_float_overflow_under_a_builtin_is_a_tool_error() -> None:
+    message = _fails(
+        _server(_REALWORLD),
+        "pq_eval",
+        "M_EVAL_ERROR",
+        source="Number.Power(10.0, 100000)",
+    )
+    assert "OverflowError" in message

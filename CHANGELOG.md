@@ -90,10 +90,16 @@ Found by an independent review of this release before it was tagged:
   symlink swapped in between could lead out of the root. It now opens the file
   once and checks what the descriptor actually holds. It also refuses
   anything that is not a regular file, so a FIFO no longer hangs the server.
+  A file a tool reads (`path`, `bind`) had the same gap through a directory
+  swapped for a symlink, and is checked the same way.
 - `Folder.Files` / `Folder.Contents` under `--root` listed a symlink leading
   out of the root with the outside file's size and dates; it is left out.
 - Relative paths inside M resolve against the MCP server's first root, as
-  relative tool arguments already did.
+  relative tool arguments already did. The server's working directory is left
+  alone, so a relative `MQUERY_NODE` still names the same Node.js.
+- A request id of `NaN` or `Infinity` was echoed back as a bare `NaN`, which
+  is not JSON; it is now a parse error. A float overflow under a builtin
+  (`Number.Power(10.0, 100000)`) is a tool error, not an internal error.
 - `pq_rename` on a container path with `[`, `*` or `?` in it looked for a file
   that does not exist (the path was glob-escaped for a verb that takes it
   as it is).

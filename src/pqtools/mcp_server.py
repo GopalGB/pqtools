@@ -44,7 +44,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import IO, Any
 
-from . import cli
+from . import cli, core
 from .core import (
     MQueryError,
     check,
@@ -344,7 +344,7 @@ class Server:
 
     def _reply_to(self, line: bytes) -> Any:
         try:
-            message = json.loads(line)
+            message = json.loads(line, parse_constant=_no_constant)
         except (ValueError, RecursionError):
             # RecursionError: `[[[[...` deeper than the decoder recurses is
             # malformed input, not a reason to stop serving.
@@ -363,15 +363,13 @@ class Server:
             self._send(writer, reply)
         except (ValueError, TypeError, RecursionError) as error:
             # Nothing was written: `_send` encodes the whole message first.
+            message = f"the reply could not be encoded ({type(error).__name__})"
             request_id = reply.get("id") if isinstance(reply, dict) else None
-            self._send(
-                writer,
-                _error(
-                    request_id,
-                    INTERNAL_ERROR,
-                    f"the reply could not be encoded ({type(error).__name__})",
-                ),
-            )
+            try:
+                self._send(writer, _error(request_id, INTERNAL_ERROR, message))
+            except (ValueError, TypeError, RecursionError):
+                # The id itself was the part that would not encode.
+                self._send(writer, _error(None, INTERNAL_ERROR, message))
 
     @staticmethod
     def _send(writer: IO[bytes], payload: Any) -> None:
@@ -379,16 +377,16 @@ class Server:
         # is always exactly one line, which is the whole stdio framing rule.
         try:
             data = json.dumps(
-                payload, ensure_ascii=False, separators=(",", ":")
+                payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
             ).encode("utf-8")
         except UnicodeEncodeError:
             # A lone surrogate - from a data file, `Character.FromNumber(55296)`
             # or a request echoed back - has no UTF-8 form, and the error
             # escaped the loop and ended the session. ASCII JSON writes it as
             # a \ud800 escape, which is valid JSON and loses nothing.
-            data = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
-                "ascii"
-            )
+            data = json.dumps(
+                payload, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+            ).encode("ascii")
         writer.write(data + b"\n")
         writer.flush()
 
@@ -488,6 +486,9 @@ class Server:
         if not isinstance(arguments, dict):
             return _error(request_id, INVALID_PARAMS, "arguments must be an object")
         _, function = self.tools[name]
+        # Every file a tool reads through `core._snapshot` (a `path`, a `bind`
+        # file, a container's parts) is checked again once it is open.
+        token = core._DESCRIPTOR_CHECK.set(self._check_descriptor)
         try:
             value = function(arguments)
         except ToolError as error:
@@ -510,16 +511,22 @@ class Server:
                 "message": "the query ran out of memory",
             }
             return _result(request_id, _content(payload, is_error=True))
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, ArithmeticError) as error:
             # Raised by Python under a builtin, not by pqtools' own checks -
-            # `Number.Factorial(200000)` hits int-to-text's digit limit, say.
-            # Still a failure of this query, so the model gets it as one.
+            # `Number.Factorial(200000)` hits int-to-text's digit limit, and
+            # `Number.Power(10.0, 100000)` overflows a float. Still a failure
+            # of this query, so the model gets it as one.
             payload = {
                 "code": "M_EVAL_ERROR",
                 "message": f"{type(error).__name__}: {error}",
             }
             return _result(request_id, _content(payload, is_error=True))
+        finally:
+            core._DESCRIPTOR_CHECK.reset(token)
         return _result(request_id, _content(value, is_error=False))
+
+    def _check_descriptor(self, fd: int, path: Path) -> None:
+        self.policy.check_descriptor(fd, path, what=str(path))
 
     # ----------------------------------------------------------------- tools
 
@@ -752,6 +759,15 @@ def _literal(path: Path, verb: str) -> str:
     return glob.escape(str(path)) if verb in cli._BATCH_VERBS else str(path)
 
 
+def _no_constant(name: str) -> Any:
+    """`NaN`, `Infinity` and `-Infinity` are not JSON; Python accepts them.
+
+    Accepted, an `id` of NaN was echoed back as a bare `NaN` that a strict
+    client cannot parse. Refused, the line is a parse error like any other.
+    """
+    raise ValueError(f"{name} is not JSON")
+
+
 def _known(arguments: dict[str, Any], allowed: set[str]) -> None:
     unknown = sorted(set(arguments) - allowed)
     if unknown:
@@ -841,10 +857,6 @@ def main(argv: list[str] | None = None) -> int:
         file_roots=tuple(roots),
     )
     server = Server(policy)
-    # A relative path in a tool argument resolves against the first root;
-    # one inside M (`File.Contents("data.csv")`) resolves against the
-    # working directory. Making them the same directory means the two agree.
-    os.chdir(roots[0])
     # stderr only: stdout carries the protocol and nothing else.
     print(
         f"pqtools-mcp {server.version} on stdio; readable roots: {', '.join(roots)}",

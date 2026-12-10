@@ -50,8 +50,11 @@ pinned. None swallows an error; each either fails closed or answers:
   over `serve`'s parse-error handler) also answers JSON nested too deep to
   decode; `_send` re-encodes a reply holding a lone surrogate as ASCII JSON
   and writes it; `_send_safely` answers an unencodable reply with an internal
-  error for the same id; `_call`'s two new shapes turn `MemoryError` and a
-  Python `ValueError`/`RuntimeError` under a builtin into `isError` results.
+  error for the same id, and with id null when the id itself will not encode
+  (that second write is unguarded, so a failure there still raises);
+  `_call`'s two new shapes turn `MemoryError` and a Python `ValueError`/
+  `RuntimeError`/`ArithmeticError` (an `OverflowError` from float maths)
+  under a builtin into `isError` results.
 - `core.py`: `_run_process_bounded` records a `TimeoutExpired` from the final
   wait as `timed_out` and raises `TimeoutExpired` itself a few lines on;
   `_still_the_opened_file` returns False for a vanished path, which its
@@ -134,7 +137,7 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("io.py", "_path_of_descriptor", "OSError"): 1,
     ("io.py", "check_file", "ValueError"): 1,
     ("mcp_server.py", "_call", "(OSError, UnicodeDecodeError, MQueryError)"): 1,
-    ("mcp_server.py", "_call", "(ValueError, RuntimeError)"): 1,
+    ("mcp_server.py", "_call", "(ValueError, RuntimeError, ArithmeticError)"): 1,
     ("mcp_server.py", "_call", "MemoryError"): 1,
     ("mcp_server.py", "_call", "RecursionError"): 1,
     ("mcp_server.py", "_call", "ToolError"): 1,
@@ -142,7 +145,7 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("mcp_server.py", "_version", "PackageNotFoundError"): 1,
     ("mcp_server.py", "_reply_to", "(ValueError, RecursionError)"): 1,
     ("mcp_server.py", "_send", "UnicodeEncodeError"): 1,
-    ("mcp_server.py", "_send_safely", "(ValueError, TypeError, RecursionError)"): 1,
+    ("mcp_server.py", "_send_safely", "(ValueError, TypeError, RecursionError)"): 2,
     ("mcp_server.py", "handle", "Exception"): 1,
     ("mcp_server.py", "serve", "Exception"): 1,
 }

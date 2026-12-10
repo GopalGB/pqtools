@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import difflib
 import enum
 import errno
@@ -1385,6 +1386,16 @@ def _write_refusal(error: OSError, call: _FsCall, path: Path) -> str | None:
     return message
 
 
+# Set by a caller that confines what may be read (the MCP server) for the
+# duration of one request: called with every descriptor `_snapshot` opens,
+# before a byte is read, so the check is on the file actually opened and not
+# only on the path it was reached by - a directory on that path swapped for a
+# symlink between the check and the open cannot lead anywhere else.
+_DESCRIPTOR_CHECK: contextvars.ContextVar[Callable[[int, Path], None] | None] = (
+    contextvars.ContextVar("pqtools_descriptor_check", default=None)
+)
+
+
 def _snapshot(path: Path) -> FileSnapshot:
     # O_BINARY is REQUIRED on Windows: os.open there defaults to TEXT mode, which
     # translates \r\n and treats 0x1A as end-of-file. Reading a .pbix or .xlsx that
@@ -1422,6 +1433,8 @@ def _snapshot(path: Path) -> FileSnapshot:
             raise SafeWriteError(refusal) from error
         raise
     try:
+        if (check_descriptor := _DESCRIPTOR_CHECK.get()) is not None:
+            check_descriptor(descriptor, path)
         info = os.fstat(descriptor)
         if not nofollow and not _still_the_opened_file(path, info):
             raise SafeWriteError(UNSAFE_TO_WRITE)

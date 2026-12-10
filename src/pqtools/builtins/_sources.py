@@ -515,6 +515,7 @@ def _folder_root(value: Any, what: str, ctx: _Ctx) -> Path:
     # Not `_policy(ctx)`: that refuses when no policy is present, and local
     # reads were unrestricted before `file_roots` existed.
     if (policy := getattr(ctx, "io", None)) is not None:
+        root = policy.anchor(root)
         policy.check_file(root, what=what)
     if not root.exists():
         raise EvalError(

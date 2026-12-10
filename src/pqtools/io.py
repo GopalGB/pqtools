@@ -65,6 +65,20 @@ class IOPolicy:
     # as for `sales.csv` - so the MCP server always sets this.
     file_roots: tuple[str, ...] = ()
 
+    def anchor(self, path: Path) -> Path:
+        """`path`, with a relative one placed under the first root.
+
+        Under `file_roots`, a relative path in a tool argument already meant
+        "in the first root"; one written inside M (`File.Contents("a.csv")`)
+        meant the process's working directory, and was then refused as
+        outside a root it was in. Both now mean the first root. With no
+        roots - the CLI - a relative path is the working directory's, as
+        always.
+        """
+        if path.is_absolute() or not self.file_roots:
+            return path
+        return Path(self.file_roots[0]) / path
+
     def check_file(self, path: str | os.PathLike[str], *, what: str) -> None:
         """Permit reading a local file or folder, or explain why not.
 
@@ -119,25 +133,38 @@ class IOPolicy:
                     f"{what}: {os.fspath(path)} is not a regular file; only "
                     "regular files are read under --root confinement"
                 )
-            held = _path_of_descriptor(fd)
-            if held is not None:
-                self.check_file(held, what=what)
-            else:
-                # No way to ask this OS what was opened (Windows): the path
-                # must still resolve inside a root and name the same file.
-                # Weaker - a directory inside the root renamed in between can
-                # still race it - and said so in SUPPORT-MATRIX.md.
-                real = os.path.realpath(path)
-                self.check_file(real, what=what)
-                now = os.stat(real, follow_symlinks=False)
-                if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
-                    raise IOBlockedError(
-                        f"{what}: {os.fspath(path)} changed while it was opened"
-                    )
+            self.check_descriptor(fd, path, what=what)
             with os.fdopen(fd, "rb", closefd=False) as handle:
                 return handle.read()
         finally:
             os.close(fd)
+
+    def check_descriptor(
+        self, fd: int, path: str | os.PathLike[str], *, what: str
+    ) -> None:
+        """Permit reading the file open on `fd` (reached via `path`), or not.
+
+        The kernel is asked which file the descriptor holds, and THAT must be
+        inside a root - whatever happened to `path` since it was checked.
+        """
+        if not self.file_roots:
+            return
+        held = _path_of_descriptor(fd)
+        if held is not None:
+            self.check_file(held, what=what)
+            return
+        # No way to ask this OS what was opened (Windows): the path must
+        # still resolve inside a root and name the same file. Weaker - a
+        # directory inside the root renamed in between can still race it -
+        # and said so in SUPPORT-MATRIX.md.
+        opened = os.fstat(fd)
+        real = os.path.realpath(path)
+        self.check_file(real, what=what)
+        now = os.stat(real, follow_symlinks=False)
+        if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+            raise IOBlockedError(
+                f"{what}: {os.fspath(path)} changed while it was opened"
+            )
 
     def check_net(self, url: str, *, what: str) -> None:
         """Permit an HTTP(S) fetch, or explain which flag would."""

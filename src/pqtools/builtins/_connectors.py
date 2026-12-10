@@ -102,6 +102,7 @@ def _file_contents(args: list[Any], ctx: _Ctx) -> Any:
     # `getattr`: a context built by hand may carry no policy, and local
     # reads were unrestricted before `file_roots` existed.
     if (policy := getattr(ctx, "io", None)) is not None:
+        path = policy.anchor(path)
         policy.check_file(path, what="File.Contents")
     if not path.exists():
         # Real queries carry the authoring machine's absolute path
