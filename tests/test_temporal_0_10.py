@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import calendar
 import datetime as pydt
+import os
+import time
 
 import pytest
 
@@ -703,10 +705,76 @@ def test_datetime_from_file_time_matches_pythons_own_local_conversion(
     # so this compares against Python's own local conversion of the SAME
     # instant on the SAME host rather than a hard-coded wall clock.
     unix_seconds = (ticks - _FILETIME_TO_UNIX_TICKS) / 10**7
-    expected = pydt.datetime.fromtimestamp(unix_seconds)
+    if os.name == "nt" and unix_seconds < 0:
+        # Windows' localtime rejects a negative time_t, so Python's own
+        # conversion cannot be the oracle for 1601 there. Read it 400 years
+        # on instead, where the calendar - and so the host's one DST rule -
+        # is identical; `test_a_400_year_twin_localises_like_the_original`
+        # checks that equivalence where a host can compute both sides.
+        cycle = pydt.timedelta(days=146_097)
+        expected = (
+            pydt.datetime.fromtimestamp(unix_seconds + cycle.total_seconds()) - cycle
+        )
+    else:
+        expected = pydt.datetime.fromtimestamp(unix_seconds)
     result = evaluate(f"DateTime.FromFileTime({ticks})")
     assert result.tzinfo is None
     assert abs(result - expected) < pydt.timedelta(microseconds=2)
+
+
+def _nth_sunday(year: int, month: int, n: int) -> pydt.date:
+    sundays = [
+        day
+        for day in calendar.Calendar().itermonthdates(year, month)
+        if day.month == month and day.weekday() == calendar.SUNDAY
+    ]
+    return sundays[n - 1]
+
+
+def _twins_to_check() -> list[pydt.datetime]:
+    # Years past 2370, so `_to_local_via_cycle` really moves them, and every
+    # one of them where a C library applies a rule-string zone. glibc does NOT
+    # apply one before 1970 (measured: July 1899 came back without DST), so a
+    # pre-1970 original would compare the twin against a different model.
+    values: list[pydt.datetime] = []
+    for year in (2500, 3500, 9000):
+        spring, autumn = _nth_sunday(year, 3, 2), _nth_sunday(year, 11, 1)
+        values += [
+            pydt.datetime.combine(spring, pydt.time(1, 30)),  # before the change
+            pydt.datetime.combine(spring, pydt.time(3, 30)),  # after it
+            pydt.datetime.combine(autumn, pydt.time(0, 30)),
+            pydt.datetime.combine(autumn, pydt.time(3, 30)),
+            pydt.datetime(year, 7, 4, 12),
+            pydt.datetime(year, 7, 4, 16, tzinfo=pydt.UTC),  # aware: converted
+            pydt.datetime(year, 1, 15, 16, tzinfo=pydt.UTC),
+        ]
+    return values
+
+
+@pytest.mark.skipif(
+    not hasattr(time, "tzset"), reason="needs time.tzset to install a one-rule zone"
+)
+@pytest.mark.parametrize("original", _twins_to_check(), ids=str)
+def test_a_400_year_twin_localises_like_the_original(original: pydt.datetime) -> None:
+    """`_to_local` on Windows localises a date's 400-year twin instead of the
+    date itself. That is only right if the twin gets the SAME offset, DST
+    included - checked here under a POSIX rule-string zone, which applies one
+    rule to every year it covers, as the Windows C runtime does."""
+    saved = os.environ.get("TZ")
+    os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
+    time.tzset()
+    try:
+        direct = original.astimezone()
+        via_twin = temporal._to_local_via_cycle(original)
+    finally:
+        if saved is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = saved
+        time.tzset()
+    assert via_twin == direct
+    assert via_twin.utcoffset() == direct.utcoffset()
+    assert via_twin.replace(tzinfo=None) == direct.replace(tzinfo=None)
 
 
 def test_datetime_from_file_time_docs_example_is_the_right_instant() -> None:

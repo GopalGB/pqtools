@@ -95,7 +95,10 @@ Consequences of that choice (traced through, not assumed):
    offset, so it is not the fabricated-timezone-data case this module
    refuses. It is still machine-dependent output, so no test asserts an
    exact wall-clock value for them; they are cross-checked against an
-   independent same-host recomputation instead.
+   independent same-host recomputation instead. All of them go through
+   ``_to_local``, because Windows' C runtime cannot localise years outside
+   roughly 1970-3000 and raised a bare ``OSError`` there; for those years it
+   reads the host's rule at the same calendar position 400 years away.
 9. **End-of-period values land on 23:59:59.999999, and keep their zone.**
    ``Date.EndOfDay``/``EndOfWeek``/``EndOfMonth``/``EndOfQuarter``/
    ``EndOfYear`` and ``Time.EndOfHour`` return the last instant of the
@@ -122,6 +125,7 @@ from __future__ import annotations
 
 import calendar
 import math
+import os
 import re
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from functools import lru_cache
@@ -150,6 +154,41 @@ if TYPE_CHECKING:
 
 # OLE Automation Date epoch - see the module docstring, point 5.
 _OLE_EPOCH = date(1899, 12, 30)
+
+# The Gregorian calendar repeats exactly every 400 years: 146,097 days, which
+# is a whole number of weeks, so every date in one cycle falls on the same
+# weekday as its twin in the next. See `_to_local`.
+_GREGORIAN_CYCLE = timedelta(days=146_097)
+
+
+def _to_local(dt: datetime) -> datetime:
+    """`dt.astimezone()` - the HOST's own local time zone - on every host.
+
+    Windows' C runtime cannot localise an instant outside roughly 1970-3000:
+    `localtime` rejects a negative or too-large time_t, and `astimezone()`
+    then raises a bare `OSError(EINVAL)`. That made the documented
+    `DateTimeZone.From(#time(6,15,0))` (which lands on 1899-12-30) and
+    `DateTime.FromFileTime(0)` (1601) crash on Windows only. Found by the
+    first CI run of this code there.
+
+    For those years the instant is moved by whole 400-year cycles into the
+    range the host does support, localised there, and moved back. Its twin
+    has the same month, day and weekday, and the Windows C runtime applies
+    one DST rule, from the host's own settings, to every year it localises -
+    so the twin gets the offset that rule gives the original, not a guessed
+    one. Elsewhere this is plain `astimezone()`: a tz database knows those
+    years, and its historical offsets are kept.
+    """
+    if os.name != "nt" or 1971 <= dt.year <= 2999:
+        return dt.astimezone()
+    return _to_local_via_cycle(dt)
+
+
+def _to_local_via_cycle(dt: datetime) -> datetime:
+    """`_to_local`'s Windows path: localise the 400-year twin in 1971-2370."""
+    shift = _GREGORIAN_CYCLE * ((2370 - dt.year) // 400)
+    return (dt + shift).astimezone() - shift
+
 
 # Day.Type enum members. Power Query's own default numbering for
 # Date.DayOfWeek is Sunday = 0 (the task brief's trap #1) - these values are
@@ -1328,7 +1367,7 @@ def _lit_duration(args: list[Any], ctx: _Ctx) -> Any:
 def _localize_naive(dt: datetime) -> datetime:
     """An aware value's SYSTEM-local wall clock, as a naive `datetime`."""
     if dt.tzinfo is not None:
-        return dt.astimezone().replace(tzinfo=None)
+        return _to_local(dt).replace(tzinfo=None)
     return dt
 
 
@@ -1937,8 +1976,8 @@ def _datetime_from_filetime_ticks(ticks: int | float) -> datetime:
 
     Shared by DateTime.FromFileTime (drops tzinfo after localising) and
     DateTimeZone.FromFileTime (keeps it) - both documented to "convert it
-    to the local time zone", so both go through `.astimezone()`.
-    `.astimezone()` with no argument uses the HOST's own timezone database
+    to the local time zone", so both go through `_to_local`, i.e.
+    `.astimezone()`, which with no argument uses the HOST's own timezone database
     (Python stdlib, via the OS) to resolve the correct offset for that
     exact historical/future instant, including DST - it is not a guessed
     offset, so this is not the IANA/Windows-DB-less-guess Rule 1 forbids.
@@ -1948,7 +1987,7 @@ def _datetime_from_filetime_ticks(ticks: int | float) -> datetime:
     docstring point 7) - no test may assert an exact wall-clock value here,
     only an independent same-host recomputation.
     """
-    return (_FILETIME_EPOCH + timedelta(microseconds=ticks / 10)).astimezone()
+    return _to_local(_FILETIME_EPOCH + timedelta(microseconds=ticks / 10))
 
 
 def _datetime_from_file_time(args: list[Any], ctx: _Ctx) -> Any:
@@ -2092,18 +2131,18 @@ def _datetimezone_from(args: list[Any], ctx: _Ctx) -> Any:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.astimezone()
+        return value if value.tzinfo is not None else _to_local(value)
     if isinstance(value, date):
-        return datetime(value.year, value.month, value.day).astimezone()
+        return _to_local(datetime(value.year, value.month, value.day))
     if isinstance(value, time):
         # OLE Automation Date 0 = 1899-12-30 (module docstring point 5 /
         # `_OLE_EPOCH`) - the real docs spell this out explicitly for this
         # exact case.
-        return datetime.combine(_OLE_EPOCH, value).astimezone()
+        return _to_local(datetime.combine(_OLE_EPOCH, value))
     if isinstance(value, bool):
         raise EvalError("DateTimeZone.From: expected a value, got logical")
     if isinstance(value, (int, float)):
-        return _datetime_from_ole_serial("DateTimeZone.From", value).astimezone()
+        return _to_local(_datetime_from_ole_serial("DateTimeZone.From", value))
     if isinstance(value, str):
         return _datetimezone_from_text([value], ctx)
     raise EvalError(f"DateTimeZone.From: expected a value, got {_type_name(value)}")
@@ -2197,7 +2236,7 @@ def _datetimezone_to_local(args: list[Any], ctx: _Ctx) -> Any:
     # describe for both cases: a naive value is presumed to already BE
     # local wall-clock time, so it is only labelled (no shift); an aware
     # value is genuinely converted (shifted) to the local offset.
-    return dt.astimezone()
+    return _to_local(dt)
 
 
 def _datetimezone_to_utc(args: list[Any], ctx: _Ctx) -> Any:
