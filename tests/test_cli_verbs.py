@@ -257,7 +257,9 @@ def test_glob_matching_nothing_is_a_typed_error_not_a_silent_success(
     assert main(["check", pattern]) == 2
     err = capsys.readouterr().err
     assert "no files matched glob" in err
-    assert pattern in err
+    # Rendered with `!r`, like every user-supplied token in cli.py - on
+    # Windows that doubles each backslash, so the bare path is not a substring.
+    assert repr(pattern) in err
 
 
 def test_parse_batch_is_json_and_names_each_file(tmp_path: Path, capsys) -> None:

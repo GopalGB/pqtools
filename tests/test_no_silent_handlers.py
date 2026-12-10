@@ -172,7 +172,7 @@ def _sweep() -> dict[tuple[str, str, str], int]:
                 continue
             found[
                 (
-                    str(path.relative_to(_SRC)),
+                    path.relative_to(_SRC).as_posix(),
                     _enclosing_function(functions, node.lineno),
                     ast.unparse(node.type) if node.type else "bare except",
                 )
@@ -241,7 +241,7 @@ def test_every_diagnostic_is_built_with_an_explicit_code() -> None:
             )
             if name != "Diagnostic":
                 continue
-            sites.append(f"{path.relative_to(_SRC)}:{node.lineno}")
+            sites.append(f"{path.relative_to(_SRC).as_posix()}:{node.lineno}")
             by_keyword = any(keyword.arg == "code" for keyword in node.keywords)
             # `file, line, column, code` - the fourth positional IS the code.
             # A `*args` splat is one AST node of unknown length, so it cannot
@@ -249,7 +249,7 @@ def test_every_diagnostic_is_built_with_an_explicit_code() -> None:
             positional = [arg for arg in node.args if not isinstance(arg, ast.Starred)]
             by_position = len(positional) >= 4 and len(positional) == len(node.args)
             if not (by_keyword or by_position):
-                codeless.append(f"{path.relative_to(_SRC)}:{node.lineno}")
+                codeless.append(f"{path.relative_to(_SRC).as_posix()}:{node.lineno}")
     # Non-vacuity, for the same reason the handler sweep has one: this test
     # matches on the NAME `Diagnostic`, so renaming the class, moving it, or
     # wrapping construction in a factory yields zero sites and `not codeless`

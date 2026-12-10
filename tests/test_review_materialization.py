@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_end_to_end import _git_env
+from tests.test_end_to_end import _BASH, _git_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MATERIALIZE = REPO_ROOT / "scripts" / "materialize_review_tree.sh"
@@ -42,7 +42,7 @@ def _repo(path: Path) -> None:
 
 def _materialize(path: Path, target: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(MATERIALIZE), target],
+        [_BASH, str(MATERIALIZE), target],
         cwd=path,
         capture_output=True,
         text=True,
