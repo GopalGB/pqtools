@@ -68,7 +68,7 @@
    "name": "Can it run the queries inside a .pbix or .xlsx file?",
    "acceptedAnswer": {
     "@type": "Answer",
-    "text": "Yes. pq list names the queries in a .pbix, .pbit, .xlsx or .pbip, and pq eval --member NAME runs one. --write saves edits back into the file after making a backup."
+    "text": "Yes. pq list names the queries in a .pbix, .pbit or .xlsx, and pq eval --member NAME runs one. --write saves edits back into the file after making a backup."
    }
   },
   {
@@ -371,7 +371,7 @@ pqtools refuses instead of guessing</pre>
         <tr><td>Lint a whole folder in CI</td><td><code>pq check 'queries/**/*.pq'</code></td></tr>
         <tr><td>Read a query without running it</td><td><code>pq show report.pbix --member Sales</code></td></tr>
         <tr><td>See what changed, ignoring formatting</td><td><code>pq diff before.pq after.pq</code></td></tr>
-        <tr><td>Rename a step safely</td><td><code>pq rename sales.pq --old Source --new Raw</code></td></tr>
+        <tr><td>Rename a step (it refuses a file with field access rather than guess)</td><td><code>pq rename query.pq --old Source --new Raw</code></td></tr>
         <tr><td>Add a new query and save it into the file</td><td><code>pq add book.xlsx --name Totals --source '...' --write</code></td></tr>
       </tbody>
     </table>
@@ -389,7 +389,7 @@ pqtools refuses instead of guessing</pre>
       <div><code>pq_check</code><span>Lint findings with line, column, severity and a suggested fix.</span></div>
       <div><code>pq_format</code><span>The query laid out by Microsoft's formatter.</span></div>
       <div><code>pq_rename</code><span>A scope-aware rename of one step, returned as text.</span></div>
-      <div><code>pq_list_queries</code><span>The queries inside a .pbix, .pbit, .xlsx or .pbip.</span></div>
+      <div><code>pq_list_queries</code><span>The queries inside a .pbix, .pbit or .xlsx.</span></div>
       <div><code>pq_show_query</code><span>One query's M source, without running it.</span></div>
       <div><code>pq_explain</code><span>Whether a function is supported, or what a diagnostic code means.</span></div>
       <div><code>pq_dependencies</code><span>Every function a query calls, so you know which connectors it needs.</span></div>
@@ -418,7 +418,7 @@ pqtools refuses instead of guessing</pre>
 <section class="band" id="coverage">
 <div class="wrap">
   <div class="sec-h">
-    <h2><span id="names-pct">86</span>% of Microsoft's function names run here. That is a count of names.</h2>
+    <h2><span id="names-pct">86</span>% of Microsoft's function names are registered here. That is a count of names.</h2>
     <p class="mut">A name that resolves is the cheapest thing a query depends on, so the three measures are kept apart. Semantic compatibility with Microsoft's engine is not measured and not claimed. <a href="https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md">SUPPORT-MATRIX.md</a> holds every number, and a test fails if one drifts from the code.</p>
   </div>
   <div class="cov">
@@ -470,7 +470,7 @@ pqtools refuses instead of guessing</pre>
   <dl class="faq" id="faq-list">
     <div><dt>Is pqtools made by Microsoft?</dt><dd>No. It is an independent, MIT-licensed project, not affiliated with or endorsed by Microsoft. It bundles Microsoft's open-source Power Query parser and formatter; the evaluator is its own Python code.</dd></div>
     <div><dt>Do I need Power BI, Excel or Windows?</dt><dd>No. It needs Python 3.11 or newer and Node.js 22 or newer, which runs Microsoft's parser. It works on Windows, macOS and Linux.</dd></div>
-    <div><dt>Can it run the queries inside a .pbix or .xlsx file?</dt><dd>Yes. <code>pq list</code> names the queries in a .pbix, .pbit, .xlsx or .pbip, and <code>pq eval --member NAME</code> runs one. <code>--write</code> saves edits back into the file after making a backup.</dd></div>
+    <div><dt>Can it run the queries inside a .pbix or .xlsx file?</dt><dd>Yes. <code>pq list</code> names the queries in a .pbix, .pbit or .xlsx, and <code>pq eval --member NAME</code> runs one. <code>--write</code> saves edits back into the file after making a backup.</dd></div>
     <div><dt>How do I test a Power Query transformation?</dt><dd>Bind the source step to a small sample, run the query from pytest with <code>evaluate()</code>, and assert on the rows. From a terminal, <code>pq eval</code> with <code>--bind Source=sample.csv</code> does the same.</dd></div>
     <div><dt>How do AI assistants use it?</dt><dd>Through its MCP server, <code>uvx pqtools mcp</code>. Claude Code, VS Code, Cursor, Codex, Claude Desktop and Windsurf can then lint, format and run M, and look inside report files.</dd></div>
     <div><dt>Does it send my data anywhere?</dt><dd>No telemetry, and no network call you did not ask for. A query reaches the network only if it uses <code>Web.Contents</code> or <code>OData.Feed</code> and you passed <code>--allow-net</code>.</dd></div>

@@ -3,8 +3,14 @@
 # PyPI.
 #
 # A separate file on purpose: a mistake here can never stop a PyPI release,
-# and it can be re-run on its own (Actions > Publish to MCP Registry > Run
-# workflow) if the registry was down or PyPI was slow.
+# and it can be re-run on its own if the registry was down or PyPI was slow:
+# Actions > Publish to MCP Registry > Run workflow, choosing the release TAG
+# (not master) under "Use workflow from".
+#
+# The registry gives any workflow in this repository the io.github.GopalGB/*
+# namespace, so this job runs only for a Release run that a push of a v* tag
+# to THIS repository started, and only if that tag still names the commit it
+# is about to publish. A fork's pull request cannot reach the OIDC token here.
 #
 # No secret is stored: `mcp-publisher login github-oidc` proves the run is in
 # this repository with the job's OIDC token. The registry then checks
@@ -24,20 +30,31 @@ on:
 
 jobs:
   publish:
-    # From a Release run, only one that published. By hand, always.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    # From a Release run: only a successful one, started by a v* tag pushed to
+    # this repository. By hand: only from a v* tag.
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
+        || (github.event_name == 'workflow_run'
+            && github.event.workflow_run.conclusion == 'success'
+            && github.event.workflow_run.event == 'push'
+            && github.event.workflow_run.head_repository.full_name == github.repository
+            && startsWith(github.event.workflow_run.head_branch, 'v'))
+      }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       id-token: write # the OIDC token mcp-publisher logs in with
       contents: read
     env:
-      # Pinned and changed deliberately, as the guide says; not releases/latest.
+      # Pinned and changed deliberately, as the guide linked above recommends,
+      # rather than following releases/latest.
       MCP_PUBLISHER_VERSION: v1.8.1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           # The tagged commit the Release run built, so server.json is that
-          # release's. By hand, whatever ref the run was started on.
+          # release's. By hand, the tag the run was started from.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: server.json describes the version pyproject.toml ships
@@ -60,6 +77,24 @@ jobs:
               out.write(f"version={version}\n")
           EOF
 
+      # The tag for this version must exist in this repository and name the
+      # commit checked out above; otherwise this is not that release.
+      - name: The v<version> tag names this commit
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          here="$(git rev-parse HEAD)"
+          tagged="$(git ls-remote origin "refs/tags/v${VERSION}^{}" | cut -f1)"
+          if [ -z "$tagged" ]; then
+            tagged="$(git ls-remote origin "refs/tags/v${VERSION}" | cut -f1)"
+          fi
+          if [ "$tagged" != "$here" ]; then
+            echo "tag v${VERSION} is '${tagged:-missing}', not the checked-out ${here}" >&2
+            exit 1
+          fi
+          echo "v${VERSION} -> ${here}"
+
       # The registry verifies the PyPI package, so it must already be there.
       # PyPI's JSON API can lag the upload by a little; wait up to 10 minutes.
       - name: Wait until PyPI serves this version
@@ -67,7 +102,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           for attempt in $(seq 1 60); do
-            if curl --fail --silent --output /dev/null "https://pypi.org/pypi/pqtools/${VERSION}/json"; then
+            if curl --fail --silent --max-time 20 --output /dev/null "https://pypi.org/pypi/pqtools/${VERSION}/json"; then
               echo "PyPI has pqtools ${VERSION}"
               exit 0
             fi

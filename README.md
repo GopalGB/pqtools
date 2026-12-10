@@ -5,7 +5,7 @@
 [![PyPI](https://img.shields.io/pypi/v/pqtools?color=0a7)](https://pypi.org/project/pqtools/)
 [![Python](https://img.shields.io/pypi/pyversions/pqtools)](https://pypi.org/project/pqtools/)
 [![CI](https://github.com/GopalGB/pqtools/actions/workflows/ci.yml/badge.svg)](https://github.com/GopalGB/pqtools/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/GopalGB/pqtools/blob/master/LICENSE)
 [![MCP server](https://img.shields.io/badge/MCP-server-6b4fbb)](#use-it-from-ai-agents-mcp)
 [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_pqtools-0098FF?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=pqtools&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22pqtools%22%2C%22mcp%22%5D%7D)
 [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=pqtools&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJwcXRvb2xzIiwibWNwIl19)
@@ -33,8 +33,9 @@ North,225.0,75.0,3,150.0
 
 The query read `C:\Users\Analyst\Documents\transactions.csv` on its author's
 laptop; `--bind` hands it a local file instead, then `Table.PromoteHeaders`,
-`Table.TransformColumnTypes` and `Table.Group` run exactly as Power Query runs
-them. ([This exact query](tests/fixtures/realworld/02_group_and_aggregate/query.pq).)
+`Table.TransformColumnTypes` and `Table.Group` run in pqtools' own evaluator,
+which follows Microsoft's documentation for each function and stops with a
+typed error where it cannot. ([This exact query](https://github.com/GopalGB/pqtools/blob/master/tests/fixtures/realworld/02_group_and_aggregate/query.pq).)
 
 ## In plain English
 
@@ -141,7 +142,7 @@ Without uv: `pip install pqtools`, then use `pqtools-mcp` as the command.
 | `pq_check` | Lint findings with line, column, severity and a suggested fix. |
 | `pq_format` | The query formatted by Microsoft's own `powerquery-formatter`. |
 | `pq_rename` | A scope-aware rename of one step, as new text. |
-| `pq_list_queries` / `pq_show_query` | The queries inside a `.pbix`, `.pbit`, `.xlsx` or `.pbip`, and their M. |
+| `pq_list_queries` / `pq_show_query` | The queries inside a `.pbix`, `.pbit` or `.xlsx`, and their M. |
 | `pq_explain` | Whether a function is supported (and if not, why), or what a diagnostic code means. |
 | `pq_dependencies` | Every function a query calls - which connectors it needs. |
 
@@ -157,8 +158,8 @@ and database connectors stay off unless you start the server with
 
 
 **pqtools runs a Power Query `.pq` query end to end - fetching its own data
-from a CSV, a web URL or a SQL database - in pure Python, with no Power BI and
-no Excel.** It is also a linter, a formatter and a safe renamer for M source -
+from a CSV, a web URL or a SQL database - in Python, with no Power BI and no
+Excel** (Node.js 22 runs Microsoft's own parser). It is also a linter, a formatter and a safe renamer for M source -
 `ruff` and `black` for Power Query - and it reads, edits and writes the queries
 stored inside `.pbix`, `.pbit` and `.xlsx` files.
 
@@ -177,9 +178,9 @@ pq diff   before.pq after.pq            # what changed?
 pq eval   report.pq --to parquet --out sales.parquet   # hand the rows to your stack
 ```
 
-For AI assistants and coding agents there is an [`llms.txt`](llms.txt) - what
+For AI assistants and coding agents there is an [`llms.txt`](https://github.com/GopalGB/pqtools/blob/master/llms.txt) - what
 this package does, what it refuses, its error codes and how to call it - and
-an [`AGENTS.md`](AGENTS.md) for working in this repository.
+an [`AGENTS.md`](https://github.com/GopalGB/pqtools/blob/master/AGENTS.md) for working in this repository.
 
 <!-- coverage:start -->
 pqtools registers **547 of the 635 names** in Microsoft's Power Query M reference - 86% of NAMES, which is not a measure of semantic compatibility and should not be quoted as one. Each registered name's arity and nullability are checked against its own reference page, and 141 of Microsoft's worked examples reproduce their documented output exactly; see SUPPORT-MATRIX.md for what is and is not measured. Every one of the remaining 88 is recognised by name and refuses with a typed error saying which outside system it would need - never a wrong answer, and never the bare "unknown identifier" that a typo produces.
@@ -202,7 +203,7 @@ What it is for, in one line each:
   is deliberately narrow and it refuses rather than guessing - including on
   most real queries, because a record literal or a field access (`each [a] > 1`)
   anywhere in the file is enough to stop it. See
-  [SUPPORT-MATRIX.md](SUPPORT-MATRIX.md#refactoring-scope) before relying on it.
+  [SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md#refactoring-scope) before relying on it.
 - **Work with the queries inside a .pbix or .xlsx.** `pq list` names them,
   `pq eval --member` runs one, `pq check` lints them, and `pq format` /
   `pq rename` print the edited M, and `--write` saves it back into the file.
@@ -377,7 +378,7 @@ filters locally rather than becoming a `WHERE` clause - and the sources that
 need a vendor identity or Microsoft's Mashup Engine itself (`SharePoint.*`,
 `Web.Headers`), which raise a typed error naming themselves. This package does
 not reimplement the Mashup Engine and does not claim compatibility with it.
-[SUPPORT-MATRIX.md](SUPPORT-MATRIX.md) is the authoritative list.
+[SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md) is the authoritative list.
 
 For a refused source - or any query carrying the authoring machine's
 `C:\Users\...` path - supply the source table yourself:
@@ -671,7 +672,7 @@ includes: `#shared`; `meta`; culture-aware date and number parsing (a supplied
 culture is refused by name rather than silently parsed as en-US); the sources
 that need a vendor identity or the Mashup Engine itself (`SharePoint.*`,
 `Web.Headers`); the 88 documented function names that refuse with a stated
-reason, each listed in [SUPPORT-MATRIX.md](SUPPORT-MATRIX.md); any identifier
+reason, each listed in [SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md); any identifier
 this evaluator does not know; and any builtin call with an argument shape not
 listed above. A wrong number would be worse than a refusal, so `pqtools` never
 approximates a connector's result or a builtin's documented behaviour - it
@@ -688,7 +689,7 @@ says so, rather than guessing at what that engine would have returned.
 
 A query's `Source` step names where the data comes from. pqtools runs those
 steps rather than making you replace them.
-[SUPPORT-MATRIX.md](SUPPORT-MATRIX.md) is the authoritative version of this
+[SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md) is the authoritative version of this
 table, and carries the per-option detail (which `Sql.Database` options are
 honoured, which refuse by name) and the credential rules.
 
@@ -1012,6 +1013,12 @@ normally; `check` diagnostics and JSON output are labelled
 stays greppable across a batch of files. `pq eval` needs `--member NAME` to
 pick one `shared` query out of a container that holds more than one.
 
+A `.pbip` is the exception for now: `pq list`, `pq show` and `--member` look
+for the `shared` members of a section document, and a `.pbip` stores each
+query as a TMDL partition instead, so they do not see its queries. `check`,
+`parse` and `dependencies` cover every M source in the project, and `pq eval`
+runs a `.pbip` that holds exactly one.
+
 ```bash
 pq check report.pbix
 pq check "Sales.pbip" --json
@@ -1054,9 +1061,10 @@ above are the strongest available substitute, not a replacement - hence the
 backup sidecar.
 
 `pqtools` is not a Power BI or Excel client: `pq eval` runs a query's own
-transformation chain against data you supply (see [Running M](#running-m)) -
-it never opens a workbook, runs a connector, or writes anything back through
-the CLI.
+transformation chain in pqtools' evaluator (see [Running M](#running-m)), not
+in Microsoft's engine. Connectors run only behind the default-deny gate (see
+[Connectors](#connectors)), and the only commands that write are the explicit
+`--write` ones above, each through the safety model.
 
 ## Optional adapters
 
@@ -1071,9 +1079,10 @@ the CLI.
 ## What it is not
 
 - Not the Power Query Mashup Engine. `pq eval` runs a query's transformation
-  chain against data you supply (see [Running M](#running-m)); it never runs a
-  connector, and anything it does not implement raises a typed error instead
-  of approximating one.
+  chain in its own evaluator (see [Running M](#running-m)); connectors stay off
+  unless you pass `--allow-net` / `--allow-db` (see [Connectors](#connectors)),
+  and anything it does not implement raises a typed error instead of
+  approximating one.
 - Not a Power BI or Fabric client, and it does not manage credentials.
 - Not a general-purpose file editor - it only touches files with a supported
   extension and only through the safety model above.

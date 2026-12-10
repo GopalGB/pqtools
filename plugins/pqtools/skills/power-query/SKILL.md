@@ -1,15 +1,18 @@
 ---
 name: power-query
-description: Write, run, lint, format and debug Power Query M - the language of Power BI, Excel Get & Transform and Microsoft Fabric dataflows - with pqtools, instead of guessing. Use when the user shares M code or a .pq/.m file, asks about an Advanced Editor query, wants to test or fix a transformation, or wants to see or check the queries inside a .pbix, .pbit, .xlsx or .pbip file.
+description: Write, run, lint, format and debug Power Query M - the language of Power BI, Excel Get & Transform and Microsoft Fabric dataflows - with pqtools, instead of guessing. Use when the user shares M code or a .pq/.m file, asks about an Advanced Editor query, wants to test or fix a transformation, or wants to see or check the queries inside a .pbix, .pbit or .xlsx file, or lint a .pbip project.
 ---
 
 # Power Query M with pqtools
 
 pqtools runs Power Query M locally in Python - no Power BI, no Excel. It lints
 with Microsoft's own parser, formats with Microsoft's own formatter, and
-evaluates the transformation chain with exact Power Query semantics. When it
-cannot run something exactly, it says so with a typed error instead of
-approximating. Use it to check M before the user pastes it into Power BI.
+evaluates the transformation chain in its own evaluator, which follows
+Microsoft's documentation for each function it implements. When it reaches
+something it does not implement, it stops with a typed error instead of
+approximating. Its results are not certified equal to Power Query's; the
+project's SUPPORT-MATRIX.md lists the known differences. Use it to check M
+before the user pastes it into Power BI.
 
 ## Tools
 
@@ -69,14 +72,18 @@ with `member` set to a listed name.
 
 ## When pqtools refuses
 
-pqtools never returns a plausible wrong value. Read the error code:
+pqtools is built to stop rather than guess. Read the error code:
 
 - **`M_PARSE_ERROR`** - the M does not parse in Power Query either. Fix it.
-- **`M_EVAL_ERROR`** - a step failed (wrong column, type, arity). The message
-  names the function. Fix the query.
-- **`M_EVAL_UNSUPPORTED`** - a deliberate refusal: the construct needs
-  Microsoft's engine or an outside system. Tell the user it was not checked
-  locally. Do not rewrite the query to dodge it, and do not guess its output.
+- **`M_EVAL_ERROR`** - a step failed (missing column, wrong type, an `error`
+  raised). The message names the function. Fix the query.
+- **`M_EVAL_UNSUPPORTED`** - pqtools stopped. The name may be unknown (often a
+  typo such as `Table.SelectRow`), the call may have an argument count the
+  function does not take, or the construct needs Microsoft's engine or an
+  outside system. Run `pq_explain` on the name in the message. A typo or a
+  wrong argument count is a bug in the query: fix it. A deliberate refusal is
+  not: tell the user it was not checked locally, do not rewrite the query to
+  dodge it, and do not guess its output.
 - **`M_IO_BLOCKED`** - the query reaches a file, the network or a database it
   was not allowed to. `bind` a local file for that step, or ask the user;
   never assume access.

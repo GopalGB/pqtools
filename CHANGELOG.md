@@ -15,8 +15,8 @@ which was tagged but never published, plus:
   Codex and any other Model Context Protocol client can now run, lint, format
   and rename Power Query M and read the queries inside `.pbix`/`.xlsx` files.
   Eight tools (`pq_eval`, `pq_check`, `pq_format`, `pq_rename`,
-  `pq_list_queries`, `pq_show_query`, `pq_explain`, `pq_dependencies`), zero
-  dependencies. **Read-only** (no tool writes a file) and **confined** (every
+  `pq_list_queries`, `pq_show_query`, `pq_explain`, `pq_dependencies`), no
+  Python dependencies (like the CLI, the tools that parse M need Node.js 22). **Read-only** (no tool writes a file) and **confined** (every
   path a tool or a query reads must be inside the `--root` directories;
   network and database access stay off unless the operator passes
   `--allow-net` / `--allow-db`). Start it with `uvx pqtools mcp`, `pq mcp`,

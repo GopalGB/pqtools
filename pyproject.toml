@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pqtools"
 version = "0.11.0"
-description = "Run, test, lint and format Power Query M without Power BI - executes .pq queries and the queries inside .pbix/.xlsx files in pure Python, with an MCP server for AI agents"
+description = "Run, test, lint and format Power Query M without Power BI - executes .pq queries and the queries inside .pbix/.xlsx files locally, with an MCP server for AI agents"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
