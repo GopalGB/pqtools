@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import errno
+import hashlib
 import json
 import os
 import re
@@ -3375,27 +3376,82 @@ def test_the_freshness_check_ignores_an_untracked_stray_log(tmp_path: Path) -> N
     assert log.name in result.stdout, result.stdout
 
 
-def test_the_digest_is_the_same_whichever_sha256_tool_computes_it(
+def _digest_by_hand(repo: Path) -> str:
+    """`floor_digest.sh`'s digest, computed in Python from its definition:
+    one `<sha256>  <path>` line per tracked file in scope, in byte order,
+    then the SHA-256 of those lines. No shell tool involved."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", *_FLOOR_SCOPE],
+        cwd=repo,
+        capture_output=True,
+        check=True,
+        env=_git_env(),
+    ).stdout
+    paths = sorted(name for name in listed.split(b"\0") if name)
+    lines = b"".join(
+        hashlib.sha256((repo / name.decode()).read_bytes()).hexdigest().encode()
+        + b"  "
+        + name
+        + b"\n"
+        for name in paths
+    )
+    return hashlib.sha256(lines).hexdigest()
+
+
+# `floor_digest.sh`'s SCOPE, restated for `_digest_by_hand`; the test below
+# also compares the script's own `--files` count, so the two cannot drift
+# apart unnoticed.
+_FLOOR_SCOPE = (
+    "src",
+    "tests",
+    "pyproject.toml",
+    "scripts/floor_venv_run.sh",
+    "scripts/floor_digest.sh",
+)
+
+
+def test_the_digest_matches_one_computed_without_any_shell_tool(
     tmp_path: Path,
 ) -> None:
-    """Git for Windows has no `shasum`, so `floor_digest.sh` falls back to
-    `sha256sum` there. A digest that depended on the tool would make one tree
-    read as stale on one host and fresh on another - so run the real script
-    once with `shasum` available and once with only `sha256sum` on PATH."""
-    tools = {name: shutil.which(name) for name in ("shasum", "sha256sum")}
-    if not all(tools.values()):
-        pytest.skip(f"needs both tools on PATH to compare them: {tools}")
+    """The digest is defined by what it hashes, not by which tool hashes it.
+    `floor_digest.sh` uses `shasum` where there is one and `sha256sum`
+    otherwise (Git for Windows), so on every host its answer must equal the
+    one Python computes from the definition - or one tree would read as
+    stale on one host and fresh on another."""
     repo = _freshness_repo(tmp_path / "repo")
-    with_shasum = _fixture_digest(repo)
+    counted = subprocess.run(
+        [_BASH, str(repo / "scripts" / "floor_digest.sh"), "--files"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=_git_env(),
+    ).stdout.strip()
+    listed = _git(["ls-files", "--", *_FLOOR_SCOPE], repo).splitlines()
+    assert counted == str(len(listed)), (counted, listed)
+    assert _fixture_digest(repo) == _digest_by_hand(repo)
 
+
+def test_the_sha256sum_fallback_gives_the_shasum_digest(tmp_path: Path) -> None:
+    """Where bash can see both tools, run the real script with only
+    `sha256sum` on PATH as well, so the fallback branch runs on this host
+    too - not only on Windows, where it is the only branch."""
+    found = subprocess.run(
+        [_BASH, "-c", "command -v shasum && command -v sha256sum"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if found.returncode != 0:
+        pytest.skip("bash here does not have both shasum and sha256sum")
+    repo = _freshness_repo(tmp_path / "repo")
     only_sha256sum = tmp_path / "bin"
     only_sha256sum.mkdir()
     for name in ("git", "sort", "xargs", "sed", "cut", "tr", "wc", "sha256sum"):
-        found = shutil.which(name)
-        assert found, name
-        (only_sha256sum / name).symlink_to(found)
+        located = shutil.which(name)
+        assert located, name
+        (only_sha256sum / name).symlink_to(located)
     env = {**_git_env(), "PATH": str(only_sha256sum)}
-    assert shutil.which("shasum", path=env["PATH"]) is None
     without_shasum = subprocess.run(
         [_BASH, str(repo / "scripts" / "floor_digest.sh")],
         cwd=repo,
@@ -3404,9 +3460,7 @@ def test_the_digest_is_the_same_whichever_sha256_tool_computes_it(
         check=True,
         env=env,
     ).stdout.strip()
-
-    assert re.fullmatch(r"[0-9a-f]{64}", with_shasum), with_shasum
-    assert without_shasum == with_shasum
+    assert without_shasum == _fixture_digest(repo) == _digest_by_hand(repo)
 
 
 def test_the_digest_refuses_a_second_word(tmp_path: Path) -> None:
