@@ -18,31 +18,31 @@
 #   extras absent           : pandas, pyarrow, openpyxl, python_calamine all absent (find_spec -> None)
 #   skips: 49 SKIPPED lines accounting for 54, summary says 54
 #
-#   tree digest             : 40148a3ff5dbed509b86d6b718a0407219d61b91146ca6605981d2ea555b7b60
+#   tree digest             : 2221aceaa5f6d34b5acf65f5a5959f708dfc611892bea1cbaa4cad161a73c295
 #     scripts/floor_digest.sh - the single definition, read by this
 #     script and by release_gate.sh step 9 so the gate cannot certify
 #     a different scope than this header names.
 #     over 131 TRACKED files. Untracked files are refused rather
 #     than hashed: including them produced a digest no clone, CI run or
 #     review worktree could reproduce. Re-measured after the run:
-#     40148a3ff5dbed509b86d6b718a0407219d61b91146ca6605981d2ea555b7b60
+#     2221aceaa5f6d34b5acf65f5a5959f708dfc611892bea1cbaa4cad161a73c295
 #
-#   git tree sha (at start) : 3c3adefdf2d4aeb13d89043844b86d02affb3ae6
-#   git tree sha (at end)   : 3c3adefdf2d4aeb13d89043844b86d02affb3ae6
-#   pushed tip              : c251ca0
+#   git tree sha (at start) : c8428371871fe0da5d1d111b8a665d68b8fee6a7
+#   git tree sha (at end)   : c8428371871fe0da5d1d111b8a665d68b8fee6a7
+#   pushed tip              : e64acd5
 #   uncommitted (at start)  : 0 file(s)
 #   uncommitted (at end)    : 0 file(s)
-#   started                 : 2026-12-10T04:26:48Z
-#   finished                : 2026-12-10T04:36:00Z
-#   collected (floor)       : 4323 tests collected in 2.36s
-#   collected (dev)         : 4323 tests collected in 1.99s
+#   started                 : 2026-12-10T18:10:57Z
+#   finished                : 2026-12-10T18:17:34Z
+#   collected (floor)       : 4338 tests collected in 2.10s
+#   collected (dev)         : 4338 tests collected in 1.94s
 #
 ============================= test session starts ==============================
 platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
 rootdir: /home/user/pqtools
 configfile: pyproject.toml
 testpaths: tests
-collected 4323 items
+collected 4338 items
 
 tests/test_adapters.py ..............s.....                              [  0%]
 tests/test_binary_format.py ............................................ [  1%]
@@ -68,33 +68,33 @@ tests/test_connectors.py ...........................                     [ 14%]
 tests/test_container_backup_safety.py .......ss..                        [ 14%]
 tests/test_container_workflow.py ......ssssss......                      [ 14%]
 tests/test_containers.py ............................................sss [ 15%]
-.....                                                                    [ 16%]
+.....                                                                    [ 15%]
 tests/test_core.py ..................................................... [ 17%]
-.                                                                        [ 17%]
+...                                                                      [ 17%]
 tests/test_corpus.py ...                                                 [ 17%]
 tests/test_culture_formats.py .......................................... [ 18%]
 ........................                                                 [ 18%]
 tests/test_datetime_format_parsing.py ...........................        [ 19%]
 tests/test_distribution_manifests.py ......                              [ 19%]
-tests/test_doc_example_shapes.py .................                       [ 20%]
+tests/test_doc_example_shapes.py .................                       [ 19%]
 tests/test_doc_examples.py ............................................. [ 21%]
 ........................................................................ [ 22%]
 ........................................................................ [ 24%]
 ........................................................................ [ 26%]
 ........................................................................ [ 27%]
 ........................................................................ [ 29%]
-........................................................................ [ 31%]
+........................................................................ [ 30%]
 ........................................................................ [ 32%]
 ........................................................................ [ 34%]
-........................................................................ [ 36%]
+........................................................................ [ 35%]
 ........................................................................ [ 37%]
 ........................................................................ [ 39%]
-........................................................................ [ 41%]
-............................................                             [ 42%]
+........................................................................ [ 40%]
+............................................                             [ 41%]
 tests/test_documented_enum_values.py ................................... [ 42%]
 ......................                                                   [ 43%]
-tests/test_documented_optional_arguments.py ............................ [ 44%]
-.                                                                        [ 44%]
+tests/test_documented_optional_arguments.py ............................ [ 43%]
+.                                                                        [ 43%]
 tests/test_documented_signatures.py .................................... [ 44%]
 ........................................................................ [ 46%]
 ........................................................................ [ 48%]
@@ -106,8 +106,8 @@ tests/test_documented_signatures.py .................................... [ 44%]
 ........................................................................ [ 58%]
 ...............................................                          [ 59%]
 tests/test_end_to_end.py ..ssss........................s.s.............. [ 60%]
-................s.................................s..................... [ 62%]
-...                                                                      [ 62%]
+.................s.................................s.................... [ 61%]
+....                                                                     [ 61%]
 tests/test_evaluate.py ................................................. [ 63%]
 ....................                                                     [ 63%]
 tests/test_evidence_captures.py .....                                    [ 63%]
@@ -121,17 +121,18 @@ tests/test_language_features.py ........................................ [ 67%]
 ......                                                                   [ 67%]
 tests/test_list_0_10.py ................................................ [ 68%]
 ........................                                                 [ 69%]
-tests/test_list_criteria.py .......................                      [ 70%]
-tests/test_llms_txt.py ....                                              [ 70%]
-tests/test_mcp_server.py ...................................             [ 70%]
-tests/test_misc_builtins.py ............................................ [ 71%]
+tests/test_list_criteria.py .......................                      [ 69%]
+tests/test_llms_txt.py ....                                              [ 69%]
+tests/test_mcp_server.py ............................................... [ 71%]
+                                                                         [ 71%]
+tests/test_misc_builtins.py ............................................ [ 72%]
 ......                                                                   [ 72%]
 tests/test_no_silent_handlers.py ....                                    [ 72%]
-tests/test_number_0_10.py ...............................                [ 72%]
-tests/test_numeric_from.py ............................................. [ 73%]
+tests/test_number_0_10.py ...............................                [ 73%]
+tests/test_numeric_from.py ............................................. [ 74%]
 ................................................                         [ 75%]
 tests/test_odata_pagination.py .............................             [ 75%]
-tests/test_odbc_options.py ..........                                    [ 75%]
+tests/test_odbc_options.py ..........                                    [ 76%]
 tests/test_operators.py ................................................ [ 77%]
 .....                                                                    [ 77%]
 tests/test_readme_builtins.py .....                                      [ 77%]
@@ -187,8 +188,8 @@ SKIPPED [1] tests/test_end_to_end.py:144: could not import 'pandas': No module n
 SKIPPED [1] tests/test_end_to_end.py:156: could not import 'pandas': No module named 'pandas'
 SKIPPED [1] tests/test_end_to_end.py:489: could not import 'pandas': No module named 'pandas'
 SKIPPED [1] tests/test_end_to_end.py:539: could not import 'pandas': No module named 'pandas'
-SKIPPED [1] tests/test_end_to_end.py:1469: root ignores the permission bits, so add -A succeeds and writes no warning
-SKIPPED [1] tests/test_end_to_end.py:3213: en_US.UTF-8 locale not available for precondition check in this fixture
+SKIPPED [1] tests/test_end_to_end.py:1502: root ignores the permission bits, so add -A succeeds and writes no warning
+SKIPPED [1] tests/test_end_to_end.py:3246: en_US.UTF-8 locale not available for precondition check in this fixture
 SKIPPED [1] tests/test_export.py:107: could not import 'pandas': No module named 'pandas'
 SKIPPED [1] tests/test_export.py:122: could not import 'pandas': No module named 'pandas'
 SKIPPED [1] tests/test_export.py:141: could not import 'pandas': No module named 'pandas'
@@ -218,5 +219,5 @@ SKIPPED [2] tests/test_sources.py:259: could not import 'openpyxl': No module na
 SKIPPED [4] tests/test_write_validation.py:44: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:120: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:138: could not import 'python_calamine': No module named 'python_calamine'
-================= 4269 passed, 54 skipped in 550.78s (0:09:10) =================
+================= 4284 passed, 54 skipped in 396.70s (0:06:36) =================
 FLOOR EXIT: 0
