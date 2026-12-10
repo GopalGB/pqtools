@@ -731,13 +731,31 @@ def _nth_sunday(year: int, month: int, n: int) -> pydt.date:
     return sundays[n - 1]
 
 
+# The zone `test_a_400_year_twin_...` installs, and the same rule written out
+# in Python. POSIX defaults each change to 02:00 local wall time.
+_ONE_RULE_ZONE = "EST5EDT,M3.2.0,M11.1.0"
+_EST, _EDT = pydt.timedelta(hours=-5), pydt.timedelta(hours=-4)
+
+
+def _one_rule_offset(
+    year: int, *, wall: pydt.datetime | None = None, utc: pydt.datetime | None = None
+) -> pydt.timedelta:
+    """The offset `_ONE_RULE_ZONE`'s rule gives a wall time or a UTC instant,
+    computed from the rule alone - no C library involved."""
+    starts = pydt.datetime.combine(_nth_sunday(year, 3, 2), pydt.time(2))  # EST
+    ends = pydt.datetime.combine(_nth_sunday(year, 11, 1), pydt.time(2))  # EDT
+    if wall is not None:
+        return _EDT if starts <= wall < ends else _EST
+    assert utc is not None
+    return _EDT if starts - _EST <= utc < ends - _EDT else _EST
+
+
 def _twins_to_check() -> list[pydt.datetime]:
-    # Years past 2370, so `_to_local_via_cycle` really moves them, and every
-    # one of them where a C library applies a rule-string zone. glibc does NOT
-    # apply one before 1970 (measured: July 1899 came back without DST), so a
-    # pre-1970 original would compare the twin against a different model.
+    # Originals in every era `_to_local` moves on Windows: before 1970 (the
+    # case that crashed), and past 3000. Wall times sit clear of the hour
+    # that is skipped or repeated on a changeover day.
     values: list[pydt.datetime] = []
-    for year in (2500, 3500, 9000):
+    for year in (1, 1601, 1899, 1950, 2500, 3500, 9000):
         spring, autumn = _nth_sunday(year, 3, 2), _nth_sunday(year, 11, 1)
         values += [
             pydt.datetime.combine(spring, pydt.time(1, 30)),  # before the change
@@ -757,14 +775,18 @@ def _twins_to_check() -> list[pydt.datetime]:
 @pytest.mark.parametrize("original", _twins_to_check(), ids=str)
 def test_a_400_year_twin_localises_like_the_original(original: pydt.datetime) -> None:
     """`_to_local` on Windows localises a date's 400-year twin instead of the
-    date itself. That is only right if the twin gets the SAME offset, DST
-    included - checked here under a POSIX rule-string zone, which applies one
-    rule to every year it covers, as the Windows C runtime does."""
+    date itself, because the Windows C runtime applies one DST rule to every
+    year. So under a one-rule zone the twin's offset must be the offset the
+    rule gives the ORIGINAL date - computed here from the rule, in Python.
+
+    The rule is not asked of the C library for the original: glibc applies a
+    rule-string zone only from 1970, and macOS stops applying it somewhere
+    past 2500 (measured on CI: 3500 came back without DST). The twin always
+    lands in 1971-2370, which both apply it to."""
     saved = os.environ.get("TZ")
-    os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
+    os.environ["TZ"] = _ONE_RULE_ZONE
     time.tzset()
     try:
-        direct = original.astimezone()
         via_twin = temporal._to_local_via_cycle(original)
     finally:
         if saved is None:
@@ -772,9 +794,15 @@ def test_a_400_year_twin_localises_like_the_original(original: pydt.datetime) ->
         else:
             os.environ["TZ"] = saved
         time.tzset()
-    assert via_twin == direct
-    assert via_twin.utcoffset() == direct.utcoffset()
-    assert via_twin.replace(tzinfo=None) == direct.replace(tzinfo=None)
+    if original.tzinfo is None:
+        expected = _one_rule_offset(original.year, wall=original)
+        wall = original
+    else:
+        utc = original.astimezone(pydt.UTC).replace(tzinfo=None)
+        expected = _one_rule_offset(utc.year, utc=utc)
+        wall = utc + expected
+    assert via_twin.utcoffset() == expected
+    assert via_twin.replace(tzinfo=None) == wall
 
 
 def test_datetime_from_file_time_docs_example_is_the_right_instant() -> None:
