@@ -42,6 +42,27 @@ model reads (three shapes), `handle` turns a bug into a JSON-RPC internal
 error rather than killing the session, `serve` answers unparseable input
 with a JSON-RPC parse error, `_run_cli` turns argparse's `SystemExit` into
 the exit code its callers check, and `_version` names a bare checkout.
+
+Added by the fixes for the 0.11.0 release review, each read before it was
+pinned. None swallows an error; each either fails closed or answers:
+- `mcp_server.py`: `serve` turns anything one message raises into a JSON-RPC
+  internal error so no single line ends the session; `_reply_to` (which took
+  over `serve`'s parse-error handler) also answers JSON nested too deep to
+  decode; `_send` re-encodes a reply holding a lone surrogate as ASCII JSON
+  and writes it; `_send_safely` answers an unencodable reply with an internal
+  error for the same id; `_call`'s two new shapes turn `MemoryError` and a
+  Python `ValueError`/`RuntimeError` under a builtin into `isError` results.
+- `core.py`: `_run_process_bounded` records a `TimeoutExpired` from the final
+  wait as `timed_out` and raises `TimeoutExpired` itself a few lines on;
+  `_still_the_opened_file` returns False for a vanished path, which its
+  callers turn into a `SafeWriteError`.
+- `io.py`: `_path_of_descriptor` returns None when the OS cannot name an
+  open descriptor (no /proc, no `F_GETPATH`), and `read_file` then checks
+  identity instead - never skips the check.
+- `builtins/_sources.py`: `_readable` returns False for an entry outside the
+  roots, which leaves it OUT of the listing.
+- `containers.py`: `_locate` skips an `.xml` part too large to be the
+  customXml item that holds a DataMashup; with none found it still raises.
 """
 
 from __future__ import annotations
@@ -69,6 +90,7 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("builtins/_datetime.py", "_parse_iso_time", "ValueError"): 1,
     ("builtins/_datetime.py", "_try_patterns", "(EvalError, UnsupportedError)"): 1,
     ("builtins/_number.py", "_is_temporal_text", "(EvalError, UnsupportedError)"): 1,
+    ("builtins/_sources.py", "_readable", "IOBlockedError"): 1,
     ("builtins/_number.py", "_is_temporal_text", "EvalError"): 1,
     ("builtins/_number.py", "_number_acos", "ValueError"): 1,
     ("builtins/_number.py", "_number_asin", "ValueError"): 1,
@@ -93,11 +115,14 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("cli.py", "main", "(OSError, UnicodeDecodeError, MQueryError)"): 1,
     ("containers.py", "_locate", "(UnicodeDecodeError, LookupError)"): 1,
     ("containers.py", "_locate", "ContainerError"): 2,
+    ("containers.py", "_locate", "_MemberTooLarge"): 1,
     ("containers.py", "_locate", "binascii.Error"): 1,
     ("containers.py", "_read_pbip", "(OSError, MQueryError, UnicodeDecodeError)"): 1,
     ("containers.py", "_read_pbip", "ValueError"): 1,
     ("core.py", "_final_component_is_a_symlink", "OSError"): 1,
     ("core.py", "check", "ParseError"): 1,
+    ("core.py", "_run_process_bounded", "subprocess.TimeoutExpired"): 1,
+    ("core.py", "_still_the_opened_file", "OSError"): 1,
     ("core.py", "read", "(OSError, ValueError)"): 1,
     ("core.py", "unquote_identifier", "ParseError"): 1,
     ("core.py", "write", "(OSError, ValueError)"): 1,
@@ -105,14 +130,21 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("evaluate.py", "_field_specification_list", "UnsupportedError"): 1,
     ("fabric.py", "_validate_arrow", "StopIteration"): 1,
     ("io.py", "_reject_internal", "socket.gaierror"): 1,
+    ("io.py", "_path_of_descriptor", "(OSError, AttributeError)"): 1,
+    ("io.py", "_path_of_descriptor", "OSError"): 1,
     ("io.py", "check_file", "ValueError"): 1,
     ("mcp_server.py", "_call", "(OSError, UnicodeDecodeError, MQueryError)"): 1,
+    ("mcp_server.py", "_call", "(ValueError, RuntimeError)"): 1,
+    ("mcp_server.py", "_call", "MemoryError"): 1,
     ("mcp_server.py", "_call", "RecursionError"): 1,
     ("mcp_server.py", "_call", "ToolError"): 1,
     ("mcp_server.py", "_run_cli", "SystemExit"): 1,
     ("mcp_server.py", "_version", "PackageNotFoundError"): 1,
+    ("mcp_server.py", "_reply_to", "(ValueError, RecursionError)"): 1,
+    ("mcp_server.py", "_send", "UnicodeEncodeError"): 1,
+    ("mcp_server.py", "_send_safely", "(ValueError, TypeError, RecursionError)"): 1,
     ("mcp_server.py", "handle", "Exception"): 1,
-    ("mcp_server.py", "serve", "ValueError"): 1,
+    ("mcp_server.py", "serve", "Exception"): 1,
 }
 
 
