@@ -222,8 +222,9 @@ regular, non-symlink, single-link file` told the reader nothing true. A
 library caller that catches only `MQueryError` must also catch `OSError`. The
 CLI already does, and renders it as `M_IO_ERROR`. The genuine write-safety
 refusals - a symlink (including one swapped in after the check, which
-`O_NOFOLLOW` catches), a non-regular file, more than one hard link - stay
-`SafeWriteError`.
+`O_NOFOLLOW` catches; Windows has no `O_NOFOLLOW`, so there the path is
+checked again after opening and must still be the file the descriptor holds),
+a non-regular file, more than one hard link - stay `SafeWriteError`.
 
 **Refused, by name, rather than exported:** an unread lazy table (select it
 first), a record, a nested list or table (expand it first), a `type` value, a

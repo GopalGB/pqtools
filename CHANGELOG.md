@@ -53,6 +53,26 @@ which was tagged but never published, plus:
   with no git identity; the thread leak above). They are what stopped the
   0.10.0 release job.
 
+Found by the first CI run of the 0.10.0 code on Windows:
+
+- **Windows has no `O_NOFOLLOW`, so the symlink refusals were off there.**
+  `pq format --write` followed a symlinked lock file (and created whatever it
+  pointed at), and read through a symlink swapped in between the check and the
+  open. Where the flag is missing, the path is now checked before opening and
+  again after: it must still be a plain entry, and the very file opened.
+  Nothing changes where the flag exists.
+- **Local-time conversion crashed on Windows outside 1970-3000.**
+  `DateTimeZone.From(#time(6,15,0))` - documented to land on 1899-12-30 -
+  `DateTime.FromFileTime(0)` and the other local-time functions raised a bare
+  `OSError`, because Windows' C runtime cannot localise those years. They now
+  read the host's own rule at the same date a whole number of 400-year cycles
+  away, where the calendar, weekdays included, is identical. Other platforms
+  are unchanged.
+- CI's no-extras floor run never had a test runner (`pip install -e .` only),
+  so it failed before printing anything; the release workflow had the same
+  step. Both now install pytest into the floor venv and print the floor logs
+  even when the step fails.
+
 ## 0.10.0 - tagged 2026-09-15, never published
 
 The release job failed on the two Linux-only test failures fixed in 0.11.0, so
