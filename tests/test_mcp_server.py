@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from pqtools import io as pq_io
 from pqtools import mcp_server
 from pqtools.io import IOPolicy
 from pqtools.mcp_server import LATEST_PROTOCOL_VERSION, PROTOCOL_VERSIONS, Server
@@ -527,13 +528,17 @@ def test_no_single_message_ends_the_session(tmp_path: Path) -> None:
         call(5, ["pq_eval"], {}),
         '{"jsonrpc":"2.0","id":6,"result":{}}',
         '{"jsonrpc":"2.0","id":NaN,"method":"ping"}',
+        '{"jsonrpc":"2.0","id":1e400,"method":"tools/call",'
+        '"params":{"name":"pq_eval","arguments":{"source":"1"}}}',
         '{"jsonrpc":"2.0","id":7,"method":"ping"}',
     ]
     written = _session(tmp_path, lines)
-    # Both the over-deep line and the NaN id are parse errors, id null. The
-    # NaN one was echoed back as a bare `NaN`, which `_session` now refuses.
+    # The over-deep line, the NaN id and the 1e400 id are parse errors, id
+    # null. The NaN one was echoed back as a bare `NaN`, which `_session` now
+    # refuses; the 1e400 one (valid JSON, infinity to Python) ran the tool and
+    # then answered an internal error.
     unparsed = [r for r in written if r.get("id") is None]
-    assert [r["error"]["code"] for r in unparsed] == [mcp_server.PARSE_ERROR] * 2
+    assert [r["error"]["code"] for r in unparsed] == [mcp_server.PARSE_ERROR] * 3
     replies = {json.dumps(r.get("id")): r for r in written}
     assert replies[json.dumps("\ud800")]["result"] == {}
     assert replies["3"]["error"]["code"] == mcp_server.METHOD_NOT_FOUND
@@ -596,6 +601,34 @@ def test_a_relative_mquery_node_still_names_the_same_node(
     env = {**os.environ, "MQUERY_NODE": "bin/node"}
     (reply,) = _session(jail, [json.dumps(request)], cwd=started_in, env=env)
     assert reply["result"]["isError"] is False, reply
+
+
+def test_the_roots_are_compared_as_the_kernel_spells_them(
+    jail: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file a descriptor holds is named by the kernel; the roots were
+    named as typed. On a case-insensitive macOS volume `--root ~/DATA`
+    reaches `~/data`, `F_GETPATH` answers `~/data/...`, and every read in the
+    root was refused. Modelled here by a kernel that spells the root's folder
+    in capitals, for the descriptors of the root and of a file in it alike.
+
+    Positive control: with the roots compared as typed, both calls are
+    M_IO_BLOCKED.
+    """
+    if pq_io._path_of_descriptor(0) is None:
+        pytest.skip("this OS cannot name a descriptor; the identity check runs")
+    typed, shouted = str(jail), str(jail.parent / jail.name.upper())
+    real = pq_io._path_of_descriptor
+
+    def kernel(fd: int) -> str | None:
+        held = real(fd)
+        return None if held is None else held.replace(typed, shouted, 1)
+
+    monkeypatch.setattr(pq_io, "_path_of_descriptor", kernel)
+    server = _server(jail)
+    assert _ok(server, "pq_format", path="query.pq").startswith("let")
+    reply = _ok(server, "pq_eval", source='Text.FromBinary(File.Contents("data.csv"))')
+    assert reply["result"].startswith("a,b")
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")

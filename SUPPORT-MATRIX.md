@@ -279,10 +279,11 @@ things remain:
 - On **Windows**, which cannot be asked what an open descriptor holds, the
   check after opening compares file identity instead. A directory inside the
   root renamed at the wrong moment by another process can still race it.
-- A **folder listing** (`Folder.Files`, `Folder.Contents`) checks each entry
-  and then reads its size and dates. An entry that another process swaps for
-  a link to an outside file in between can show that file's size and dates -
-  never its contents, which go through the descriptor check above.
+- A **folder listing** (`Folder.Files`, `Folder.Contents`) checks the folder
+  and each entry, then lists and stats them. Another process swapping a
+  folder or an entry for a link mid-call can show the names, sizes and dates
+  of files outside the root - never their contents, which go through the
+  descriptor check above.
 - **No time or memory limit per call.** The evaluator's step budget stops
   runaway iteration, but a single builtin can still run long or use a lot of
   memory - `Number.Power(7, 50000000)`, `Text.Repeat` of a large text. The

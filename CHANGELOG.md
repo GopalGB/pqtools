@@ -98,7 +98,8 @@ Found by an independent review of this release before it was tagged:
   relative tool arguments already did. The server's working directory is left
   alone, so a relative `MQUERY_NODE` still names the same Node.js.
 - A request id of `NaN` or `Infinity` was echoed back as a bare `NaN`, which
-  is not JSON; it is now a parse error. A float overflow under a builtin
+  is not JSON, and one of `1e400` (valid JSON, but no float holds it) ran the
+  tool and lost its id. Both are now parse errors. A float overflow under a builtin
   (`Number.Power(10.0, 100000)`) is a tool error, not an internal error.
 - `pq_rename` on a container path with `[`, `*` or `?` in it looked for a file
   that does not exist (the path was glob-escaped for a verb that takes it

@@ -61,7 +61,9 @@ pinned. None swallows an error; each either fails closed or answers:
   callers turn into a `SafeWriteError`.
 - `io.py`: `_path_of_descriptor` returns None when the OS cannot name an
   open descriptor (no /proc, no `F_GETPATH`), and `read_file` then checks
-  identity instead - never skips the check.
+  identity instead - never skips the check. `_as_the_kernel_names` keeps a
+  root's typed spelling when the root cannot be opened, so the check is at
+  worst as strict as before.
 - `builtins/_sources.py`: `_readable` returns False for an entry outside the
   roots, which leaves it OUT of the listing.
 - `containers.py`: `_locate` skips an `.xml` part too large to be the
@@ -133,6 +135,7 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("evaluate.py", "_field_specification_list", "UnsupportedError"): 1,
     ("fabric.py", "_validate_arrow", "StopIteration"): 1,
     ("io.py", "_reject_internal", "socket.gaierror"): 1,
+    ("io.py", "_as_the_kernel_names", "OSError"): 1,
     ("io.py", "_path_of_descriptor", "(OSError, AttributeError)"): 1,
     ("io.py", "_path_of_descriptor", "OSError"): 1,
     ("io.py", "check_file", "ValueError"): 1,

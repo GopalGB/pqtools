@@ -36,6 +36,7 @@ import contextlib
 import glob
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -344,7 +345,7 @@ class Server:
 
     def _reply_to(self, line: bytes) -> Any:
         try:
-            message = json.loads(line, parse_constant=_no_constant)
+            message = json.loads(line, parse_constant=_no_constant, parse_float=_finite)
         except (ValueError, RecursionError):
             # RecursionError: `[[[[...` deeper than the decoder recurses is
             # malformed input, not a reason to stop serving.
@@ -766,6 +767,19 @@ def _no_constant(name: str) -> Any:
     client cannot parse. Refused, the line is a parse error like any other.
     """
     raise ValueError(f"{name} is not JSON")
+
+
+def _finite(text: str) -> float:
+    """A JSON number, refused if no float can hold it.
+
+    `1e400` is valid JSON that Python reads as infinity, which `_send` cannot
+    write back: an id of `1e400` ran the tool and then answered an internal
+    error with the id lost. Refused here, it is a parse error, like `NaN`.
+    """
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"{text} does not fit in a float")
+    return value
 
 
 def _known(arguments: dict[str, Any], allowed: set[str]) -> None:

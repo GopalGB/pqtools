@@ -155,9 +155,9 @@ stay off unless you start the server with `--allow-net` / `--allow-db`; no tool
 argument can turn them on. Run `pqtools-mcp --help` for every option.
 
 Not covered: a file hard-linked into a root from outside, on Windows a
-directory renamed inside the root mid-call by another process, and the size
-and dates (never the contents) of an outside file that another process swaps
-into a folder listing mid-call. There is no
+directory renamed inside the root mid-call by another process, and the names,
+sizes and dates (never the contents) of outside files that another process
+swaps into a folder listing mid-call. There is no
 per-call time or memory limit, so a query that asks one builtin for something
 huge can run long; run the server under your OS's limits if it evaluates
 queries nobody reviewed. [SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md#tool-level-gaps-named)

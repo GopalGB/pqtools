@@ -25,7 +25,7 @@ import os
 import socket
 import stat
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -151,7 +151,12 @@ class IOPolicy:
             return
         held = _path_of_descriptor(fd)
         if held is not None:
-            self.check_file(held, what=what)
+            # Compare like with like: the roots as the kernel spells them too.
+            # On a case-insensitive macOS volume `--root ~/DATA` reaches
+            # `~/data`; `realpath` keeps the typed case, `F_GETPATH` returns
+            # the disk's, and every read in the root would have been refused.
+            kernel = tuple(_as_the_kernel_names(root) for root in self.file_roots)
+            replace(self, file_roots=kernel).check_file(held, what=what)
             return
         # No way to ask this OS what was opened (Windows): the path must
         # still resolve inside a root and name the same file. Weaker - a
@@ -243,6 +248,20 @@ class IOPolicy:
 DENY_ALL = IOPolicy()
 
 __all__ = ["DENY_ALL", "IOBlockedError", "IOPolicy"]
+
+
+def _as_the_kernel_names(root: str) -> str:
+    """`root` as the kernel names it once opened, or as given."""
+    try:
+        fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        # Unopenable: keep the spelling given, so the check is no looser
+        # than it was - at worst it refuses, never admits.
+        return root
+    try:
+        return _path_of_descriptor(fd) or root
+    finally:
+        os.close(fd)
 
 
 def _path_of_descriptor(fd: int) -> str | None:
