@@ -1269,18 +1269,50 @@ _WRITE_SAFETY: dict[tuple[_FsCall, int], str] = {
 _ELOOP_IS_AMBIGUOUS = frozenset({_FsCall.OPEN_LOCK})
 
 
+def _is_link_like(info: os.stat_result) -> bool:
+    """A symlink - or, on Windows, any reparse point (a junction included)."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
 def _final_component_is_a_symlink(path: Path) -> bool:
     """Is `path` itself a symlink, as opposed to sitting under a broken one?
 
     `os.lstat` does not follow the final component, so it answers exactly
     that question and nothing else. A failure here means the path does not
     resolve at all, which is not a symlink - False is the right answer, and
-    the caller then propagates the original OSError.
+    the caller then propagates the original OSError. On Windows a reparse
+    point counts as a symlink, for the same reason `_snapshot` refuses one.
     """
     try:
-        return stat.S_ISLNK(os.lstat(path).st_mode)
+        return _is_link_like(os.lstat(path))
     except OSError:
         return False
+
+
+# Windows has no O_NOFOLLOW. `getattr(os, "O_NOFOLLOW", 0)` there is 0, so
+# `os.open` FOLLOWS a symlink in the final component - the very thing every
+# refusal above relies on the flag to stop. Without this, on Windows a
+# symlinked lock file was opened straight through (and, being O_CREAT,
+# created whatever it pointed at), and a symlink swapped in between
+# `_snapshot`'s lstat and its open was read through. Found by the first CI
+# run of this code on Windows.
+#
+# Where the flag is missing, the open is checked AFTER the fact instead: the
+# path must still be a plain entry, and the very file the descriptor holds.
+# A swap after this check is harmless - the descriptor is already pinned to
+# the vetted file, and the write path replaces the directory entry with
+# `os.replace` rather than writing through it. Where the flag exists nothing
+# here runs, so the POSIX behaviour, and its whole ELOOP taxonomy, is
+# unchanged.
+def _still_the_opened_file(path: Path, opened: os.stat_result) -> bool:
+    after = os.lstat(path)
+    return not _is_link_like(after) and (after.st_dev, after.st_ino) == (
+        opened.st_dev,
+        opened.st_ino,
+    )
 
 
 def _write_refusal(error: OSError, call: _FsCall, path: Path) -> str | None:
@@ -1322,18 +1354,16 @@ def _snapshot(path: Path) -> FileSnapshot:
     # O_NONBLOCK keeps a FIFO/device open() from blocking forever waiting for
     # a writer; it has no effect on regular files. The S_ISREG check below
     # then rejects the non-regular file immediately instead of hanging.
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
     flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
+        | nofollow
         | getattr(os, "O_NONBLOCK", 0)
     )
     try:
         info = os.lstat(path)
-        if stat.S_ISLNK(info.st_mode) or (
-            getattr(info, "st_file_attributes", 0)
-            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        ):
+        if _is_link_like(info):
             raise SafeWriteError(UNSAFE_TO_WRITE)
     except OSError as error:
         refusal = _write_refusal(error, _FsCall.RESOLVE, path)
@@ -1353,6 +1383,8 @@ def _snapshot(path: Path) -> FileSnapshot:
         raise
     try:
         info = os.fstat(descriptor)
+        if not nofollow and not _still_the_opened_file(path, info):
+            raise SafeWriteError(UNSAFE_TO_WRITE)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise SafeWriteError(UNSAFE_TO_WRITE)
         if info.st_size > MAX_BYTES:
@@ -1429,8 +1461,14 @@ def _atomic_write(
     both call it, so there is never a second hand-rolled write path.
     """
     lock = path.with_name(f".{path.name}.lock")
-    lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    lock_flags = os.O_CREAT | os.O_RDWR | nofollow
     temporary: Path | None = None
+    # No O_NOFOLLOW (Windows): refuse an existing link BEFORE opening, because
+    # O_CREAT would otherwise create whatever it points at. The post-open
+    # check below catches one planted after this look.
+    if not nofollow and _final_component_is_a_symlink(lock):
+        raise SafeWriteError(LOCK_UNSAFE)
     try:
         lock_fd = os.open(lock, lock_flags, 0o600)
     except OSError as error:
@@ -1444,6 +1482,8 @@ def _atomic_write(
     acquired = False
     try:
         lock_info = os.fstat(lock_fd)
+        if not nofollow and not _still_the_opened_file(lock, lock_info):
+            raise SafeWriteError(LOCK_UNSAFE)
         if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
             raise SafeWriteError(LOCK_UNSAFE)
         try:

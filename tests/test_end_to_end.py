@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -990,6 +991,113 @@ def test_the_toctou_refusal_survives_the_symlink_being_swapped_back(
             _snapshot(query)
 
 
+# Windows has no O_NOFOLLOW, and the first CI run of this code there found
+# every refusal above silently switched off: `os.open` followed the link. The
+# tests below run the same races on THIS host with the flag deleted, so the
+# fallback (`core._still_the_opened_file`) is exercised on every platform, not
+# only on the one where it is the only defence.
+
+
+def test_without_o_nofollow_a_symlink_swapped_in_after_lstat_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest import mock
+
+    from pqtools.core import SafeWriteError, _snapshot
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    target = tmp_path / "real.pq"
+    target.write_text("let a = 1 in a\n", encoding="utf-8")
+    link = tmp_path / "link.pq"
+    link.symlink_to(target)
+    real_lstat = os.lstat
+    seen: list[str] = []
+
+    def racing_lstat(candidate, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # The vetting lstat sees a regular file; the swap lands right after it.
+        if isinstance(candidate, (str, os.PathLike)) and Path(candidate) == link:
+            seen.append(str(candidate))
+            if len(seen) == 1:
+                return real_lstat(target)
+        return real_lstat(candidate, *args, **kwargs)
+
+    with mock.patch("pqtools.core.os.lstat", racing_lstat):
+        with pytest.raises(SafeWriteError, match="regular, non-symlink"):
+            _snapshot(link)
+    assert len(seen) == 2, "the fallback must look at the path again after open"
+
+
+def test_without_o_nofollow_a_symlinked_lock_is_refused_and_not_followed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from pqtools.cli import main
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    query = tmp_path / "q.pq"
+    query.write_text("let a  =  1 in a\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    (tmp_path / ".q.pq.lock").symlink_to(elsewhere)
+
+    assert main(["format", str(query), "--write"]) == 2
+    err = capsys.readouterr().err
+    assert "M_SAFE_WRITE_REFUSED" in err, err
+    assert "source lock must be a regular single-link file" in err, err
+    # O_CREAT through the link would have created its target.
+    assert not elsewhere.exists()
+    assert query.read_text(encoding="utf-8") == "let a  =  1 in a\n"
+
+
+def test_without_o_nofollow_a_lock_symlink_planted_after_the_look_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest import mock
+
+    from pqtools.core import SafeWriteError, update_file
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    query = tmp_path / "q.pq"
+    query.write_text("let a = 1 in a\n", encoding="utf-8")
+    lock = tmp_path / ".q.pq.lock"
+    lock.symlink_to(tmp_path / "elsewhere")
+    real_lstat = os.lstat
+    looks: list[str] = []
+
+    def planted_after_the_look(candidate, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # The pre-open look finds no lock yet; the link is planted right after.
+        if isinstance(candidate, (str, os.PathLike)) and Path(candidate) == lock:
+            looks.append(str(candidate))
+            if len(looks) == 1:
+                raise FileNotFoundError(errno.ENOENT, "No such file", str(lock))
+        return real_lstat(candidate, *args, **kwargs)
+
+    with mock.patch("pqtools.core.os.lstat", planted_after_the_look):
+        with pytest.raises(SafeWriteError, match="source lock must be"):
+            update_file(query, lambda text: text.replace("1", "2"), write=True)
+    assert len(looks) == 2, "the lock must be looked at again after open"
+    assert query.read_text(encoding="utf-8") == "let a = 1 in a\n"
+
+
+def test_without_o_nofollow_an_ordinary_write_is_not_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The fallback must not refuse the normal case: its identity check
+    compares `lstat` with `fstat`, and a mismatch there would refuse every
+    write on the platform that needs it."""
+    from pqtools.cli import main
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    query = tmp_path / "q.pq"
+    query.write_text("let a  =  1 in a\n", encoding="utf-8")
+
+    assert main(["format", str(query), "--write"]) == 0, capsys.readouterr().err
+    assert query.read_text(encoding="utf-8") != "let a  =  1 in a\n"
+    assert main(["check", str(query)]) == 0
+
+
 # The round-18 LOW: these fixtures ran git with the DEVELOPER'S global config
 # inherited. A global `core.hooksPath` (this estate installs commit hooks across
 # ~105 repos), `commit.gpgsign`, or `init.templateDir` would either fail the
@@ -1015,6 +1123,30 @@ _GIT_LEAKS = (
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
 )
+
+
+# The bash every script test runs under, resolved through PATH as a shell
+# would resolve it. A bare "bash" is NOT that on Windows: CreateProcess looks
+# in System32 before PATH, and System32\bash.exe is the WSL launcher, which on
+# a runner with no Linux distribution prints a UTF-16 "Windows Subsystem for
+# Linux has no installed distributions" and fails - 39 tests did exactly that
+# on the first Windows CI run. Through PATH it is the bash the suite itself
+# runs under (Git Bash on that runner); everywhere else nothing changes.
+_BASH = shutil.which("bash") or "bash"
+
+
+def test_the_script_tests_run_a_real_bash_not_the_wsl_launcher() -> None:
+    assert shutil.which("bash"), "no bash on PATH: the script tests cannot run"
+    if os.name == "nt":
+        assert "system32" not in _BASH.lower(), _BASH
+    ran = subprocess.run(
+        [_BASH, "-c", 'printf "%s" "$BASH_VERSION"'],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    assert ran.stdout.strip(), (_BASH, ran.stdout, ran.stderr)
 
 
 def _git_env() -> dict[str, str]:
@@ -1057,7 +1189,7 @@ def _provenance(cwd: Path, python: str = "") -> str:
     """Run the real provenance script in `cwd` and return what it printed."""
     script = Path(__file__).resolve().parent.parent / "scripts" / "gate_provenance.sh"
     result = subprocess.run(
-        ["bash", str(script), python],
+        [_BASH, str(script), python],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -1210,7 +1342,7 @@ def test_the_gate_refuses_to_run_without_a_provenance_header(tmp_path: Path) -> 
     # gate_provenance.sh is deliberately NOT copied.
 
     result = subprocess.run(
-        ["bash", "scripts/release_gate.sh"],
+        [_BASH, "scripts/release_gate.sh"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -1363,7 +1495,7 @@ def test_an_unreadable_directory_makes_the_header_refuse(tmp_path: Path) -> None
             Path(__file__).resolve().parent.parent / "scripts" / "gate_provenance.sh"
         )
         result = subprocess.run(
-            ["bash", str(script)],
+            [_BASH, str(script)],
             cwd=repo,
             capture_output=True,
             text=True,
@@ -1407,7 +1539,7 @@ def test_a_nested_repository_makes_the_header_refuse(tmp_path: Path) -> None:
 
     script = Path(__file__).resolve().parent.parent / "scripts" / "gate_provenance.sh"
     result = subprocess.run(
-        ["bash", str(script)],
+        [_BASH, str(script)],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -1431,7 +1563,7 @@ def test_a_failed_collection_reaches_the_caller(tmp_path: Path) -> None:
     _repo(repo)
     script = Path(__file__).resolve().parent.parent / "scripts" / "gate_provenance.sh"
     result = subprocess.run(
-        ["bash", str(script), "/nonexistent/python"],
+        [_BASH, str(script), "/nonexistent/python"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -1468,7 +1600,7 @@ def test_the_gate_refuses_a_tree_it_cannot_identify(tmp_path: Path) -> None:
     _git(["commit", "-qm", "inner"], nested)
 
     result = subprocess.run(
-        ["bash", "scripts/release_gate.sh"],
+        [_BASH, "scripts/release_gate.sh"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -2952,7 +3084,7 @@ def _freshness_repo(path: Path) -> Path:
 
 def _freshness(repo: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(repo / "scripts" / "check_floor_freshness.sh")],
+        [_BASH, str(repo / "scripts" / "check_floor_freshness.sh")],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -2985,7 +3117,7 @@ def _write_log(repo: Path, name: str, digest: str) -> Path:
 
 def _fixture_digest(repo: Path) -> str:
     return subprocess.run(
-        ["bash", str(repo / "scripts" / "floor_digest.sh")],
+        [_BASH, str(repo / "scripts" / "floor_digest.sh")],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -3018,7 +3150,7 @@ def _locale_repo(path: Path) -> Path:
 
 def _locale_digest(repo: Path, locale: str) -> str:
     return subprocess.run(
-        ["bash", str(repo / "scripts" / "floor_digest.sh")],
+        [_BASH, str(repo / "scripts" / "floor_digest.sh")],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -3030,7 +3162,7 @@ def _locale_digest(repo: Path, locale: str) -> str:
 def _sorted_names(repo: Path, locale: str, names: tuple[str, ...]) -> str:
     return subprocess.run(
         [
-            "bash",
+            _BASH,
             "-lc",
             "printf '%s\n' "
             + " ".join(shlex.quote(name) for name in names)
@@ -3063,7 +3195,7 @@ def test_the_digest_is_independent_of_locale(tmp_path: Path) -> None:
     c_digest = _locale_digest(repo, "C")
     locale_tag = "en_US.UTF-8"
     locales = subprocess.run(
-        ["bash", "-lc", "locale -a"],
+        [_BASH, "-lc", "locale -a"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -3246,7 +3378,7 @@ def test_the_digest_refuses_a_second_word(tmp_path: Path) -> None:
     repo = _freshness_repo(tmp_path / "repo")
     for argv in (["--files", "junk"], ["--bogus", "junk"], ["junk"]):
         result = subprocess.run(
-            ["bash", str(repo / "scripts" / "floor_digest.sh"), *argv],
+            [_BASH, str(repo / "scripts" / "floor_digest.sh"), *argv],
             cwd=repo,
             capture_output=True,
             text=True,
@@ -3259,7 +3391,7 @@ def test_the_digest_refuses_a_second_word(tmp_path: Path) -> None:
     # tree is still a typo (2), not an untracked-files report (64).
     (repo / "src" / "private_scratch.py").write_text("y = 2\n", encoding="utf-8")
     result = subprocess.run(
-        ["bash", str(repo / "scripts" / "floor_digest.sh"), "--bogus"],
+        [_BASH, str(repo / "scripts" / "floor_digest.sh"), "--bogus"],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -3280,7 +3412,7 @@ def test_the_digest_refuses_an_untracked_file_in_its_own_scope(
     repo = _freshness_repo(tmp_path / "repo")
     (repo / "src" / "private_scratch.py").write_text("y = 2\n", encoding="utf-8")
     result = subprocess.run(
-        ["bash", str(repo / "scripts" / "floor_digest.sh")],
+        [_BASH, str(repo / "scripts" / "floor_digest.sh")],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -3306,7 +3438,7 @@ def test_the_digest_file_count_agrees_with_what_the_digest_hashed(
     """
     repo = _freshness_repo(tmp_path / "repo")
     reported = subprocess.run(
-        ["bash", str(repo / "scripts" / "floor_digest.sh"), "--files"],
+        [_BASH, str(repo / "scripts" / "floor_digest.sh"), "--files"],
         cwd=repo,
         capture_output=True,
         text=True,
