@@ -394,7 +394,7 @@ pqtools refuses instead of guessing</pre>
       <div><code>pq_explain</code><span>Whether a function is supported, or what a diagnostic code means.</span></div>
       <div><code>pq_dependencies</code><span>Every function a query calls, so you know which connectors it needs.</span></div>
     </div>
-    <p class="safe"><b>Read-only and fenced in.</b> No tool writes or deletes a file; edits come back as text. Every path a tool or a query touches must sit inside the <code>--root</code> folders, through <code>..</code> and symlinks alike. Network and database connectors stay off unless you start the server with <code>--allow-net</code> or <code>--allow-db</code>.</p>
+    <p class="safe"><b>Read-only and fenced in.</b> No tool writes or deletes a file; edits come back as text. Every path a tool or a query touches must sit inside the <code>--root</code> folders, through <code>..</code> and symlinks alike. Network and database connectors stay off unless you start the server with <code>--allow-net</code> or <code>--allow-db</code>. There is no per-call time or memory limit, and a hard link into a root is not caught; the support matrix lists both.</p>
   </div>
   <div class="cfgs">
     <div class="cfg"><div class="cfg-h"><b>Claude Code</b><button class="copy" type="button" data-copy="/plugin marketplace add GopalGB/pqtools&#10;/plugin install pqtools@pqtools">Copy</button></div>

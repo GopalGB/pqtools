@@ -1028,6 +1028,39 @@ def test_without_o_nofollow_a_symlink_swapped_in_after_lstat_is_refused(
     assert len(seen) == 2, "the fallback must look at the path again after open"
 
 
+def test_without_o_nofollow_a_path_gone_after_open_is_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The look after the open is the fallback's swap check. A path that has
+    vanished by then no longer names what the descriptor holds - that is a
+    refusal, not a bare FileNotFoundError out of the check itself.
+
+    Positive control: without the `except OSError` in `_still_the_opened_file`
+    this raises FileNotFoundError.
+    """
+    from unittest import mock
+
+    from pqtools.core import SafeWriteError, _snapshot
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    target = tmp_path / "q.pq"
+    target.write_text("let a = 1 in a\n", encoding="utf-8")
+    real_lstat = os.lstat
+    looks: list[int] = []
+
+    def vanishing_lstat(candidate, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if isinstance(candidate, (str, os.PathLike)) and Path(candidate) == target:
+            looks.append(1)
+            if len(looks) == 2:
+                raise FileNotFoundError(2, "No such file or directory", str(target))
+        return real_lstat(candidate, *args, **kwargs)
+
+    with mock.patch("pqtools.core.os.lstat", vanishing_lstat):
+        with pytest.raises(SafeWriteError):
+            _snapshot(target)
+    assert len(looks) == 2
+
+
 def test_without_o_nofollow_a_symlinked_lock_is_refused_and_not_followed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

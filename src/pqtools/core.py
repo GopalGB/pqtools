@@ -538,15 +538,67 @@ def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
     its own escapes the group; the raw-close in the caller remains the
     backstop for that case.
     """
-    if sys.platform != "win32":
-        # The group id is the child's pid (`process_group=0`). The kernel
-        # keeps that id reserved while any member of the group is alive, and
-        # a live member is the only reason to get here after the child was
-        # reaped - so this does not reach an unrelated process group.
+    if sys.platform != "win32" and process.returncode is None:
+        # The group id is the child's pid (`process_group=0`). The caller
+        # reaps the child only after this point, so until then the child -
+        # running, or a zombie - keeps that pid, and with it the group id,
+        # reserved: the signal cannot reach an unrelated process group. Once
+        # the child HAS been reaped, the pid is free for the OS to hand to
+        # anyone, so the group is left alone; by construction no thread is
+        # waiting on a pipe by then (see `_run_process_bounded`).
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
     if process.poll() is None:
         process.kill()
+
+
+def _abandon_streams(process: subprocess.Popen[bytes]) -> None:
+    """Close the child's pipes under threads that will not finish on their own.
+
+    Through their raw FileIO, never by integer. `os.close(stream.fileno())`
+    unblocked a thread stuck on a pipe a grandchild kept open, but it bypassed
+    the buffered object, whose `closed` flag stayed False; when the abandoned
+    thread finally died, the object's finaliser closed the same number a
+    second time - by then recycled by the OS to a later, unrelated call's
+    pipe, whose child lost its stdin mid-payload and reported the truncated
+    document as its own error. `raw.close()` has the same unblocking effect,
+    does not take the buffer lock the stuck call holds (so it does not hang),
+    and marks the object closed so both the finaliser and the writer's own
+    `finally: close()` are no-ops.
+
+    stdin is included. A previous cut left it to the writer on the reasoning
+    that the killed child's EPIPE would free it - true only when the child is
+    the LAST holder of the read end, which is exactly what a grandchild
+    breaks: measured, one leaked descriptor and a writer blocked in `write()`
+    for as long as the grandchild lived, per timed-out call.
+    """
+    streams = [
+        stream
+        for stream in (process.stdout, process.stderr, process.stdin)
+        if stream is not None
+    ]
+    # Detach first so the context manager's close() cannot block on a stream
+    # an abandoned thread still holds.
+    process.stdout = process.stderr = process.stdin = None
+    for stream in streams:
+        with contextlib.suppress(OSError, ValueError):
+            getattr(stream, "raw", stream).close()
+
+
+def _stop_child(process: subprocess.Popen[bytes]) -> None:
+    """SIGKILL the child without reaping it.
+
+    `Popen.kill()` polls first, and a poll REAPS a child that has already
+    exited - freeing the pid that `_kill_process_tree` may still use as a
+    process group id. Called from a reader thread, so it must not race the
+    caller into reaping either.
+    """
+    if sys.platform == "win32":
+        process.kill()
+        return
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(process.pid, signal.SIGKILL)
 
 
 def _run_process_bounded(
@@ -584,7 +636,7 @@ def _run_process_bounded(
                 while chunk := stream.read(65536):
                     if len(buffer) + len(chunk) > MAX_BYTES:
                         exceeded.set()
-                        process.kill()
+                        _stop_child(process)
                         return
                     buffer.extend(chunk)
             except (OSError, ValueError) as error:
@@ -635,30 +687,30 @@ def _run_process_bounded(
             threads.append(threading.Thread(target=write, daemon=True))
         for thread in threads:
             thread.start()
+        # The child is reaped LAST: until then its pid, which is also its
+        # process group's id, cannot be reused, so killing the group can never
+        # reach a stranger. So the threads are joined first - they finish when
+        # every holder of the pipes has closed them, which normally means the
+        # child has exited - and only then is the child waited for.
         group_killed = False
+        timed_out = False
         try:
-            process.wait(timeout=timeout)
-        except BaseException:
-            # A timeout, but also Ctrl-C: the child is in its own process
-            # group, so the terminal's SIGINT no longer reaches it, and
-            # leaving it running would make the joins below wait out the
-            # whole deadline.
-            _kill_process_tree(process)
-            group_killed = True
-            process.wait()
-            raise
-        finally:
             for thread in threads:
                 thread.join(max(0.0, deadline - time.monotonic()))
             timed_out = any(thread.is_alive() for thread in threads)
-            if timed_out and not group_killed:
+            if not timed_out:
+                # Every pipe reached EOF, but a child can close its stdio and
+                # keep running.
+                try:
+                    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+            if timed_out:
                 # Kill the whole group even when the child itself already
                 # exited: the usual reason a pipe is still open here is a
-                # grandchild that inherited it. Not a second time, though:
-                # once the first kill has emptied the group, the child's pid
-                # is free and may already name an unrelated process.
+                # grandchild that inherited it.
                 _kill_process_tree(process)
-            if timed_out:
+                group_killed = True
                 # Let the threads the kill just woke finish on their own
                 # before any pipe is closed under them. A reader woken with
                 # data in hand loops back for one more read; if its
@@ -674,39 +726,21 @@ def _run_process_bounded(
                 grace = time.monotonic() + _ABANDON_GRACE_SECONDS
                 for thread in threads:
                     thread.join(max(0.0, grace - time.monotonic()))
-            if any(thread.is_alive() for thread in threads):
-                # Close all three pipes through their raw FileIO, never by
-                # integer. `os.close(stream.fileno())` unblocked a thread
-                # stuck on a pipe a grandchild kept open, but it bypassed the
-                # buffered object, whose `closed` flag stayed False; when the
-                # abandoned thread finally died, the object's finaliser closed
-                # the same number a second time - by then recycled by the OS
-                # to a later, unrelated call's pipe, whose child lost its
-                # stdin mid-payload and reported the truncated document as
-                # its own error. `raw.close()` has the same unblocking effect,
-                # does not take the buffer lock the stuck call holds (so it
-                # does not hang), and marks the object closed so both the
-                # finaliser and the writer's own `finally: close()` are no-ops.
-                #
-                # stdin is included. A previous cut left it to the writer on
-                # the reasoning that the killed child's EPIPE would free it -
-                # true only when the child is the LAST holder of the read end,
-                # which is exactly what a grandchild breaks: measured, one
-                # leaked descriptor and a writer blocked in `write()` for as
-                # long as the grandchild lived, per timed-out call.
-                streams = [
-                    stream
-                    for stream in (process.stdout, process.stderr, process.stdin)
-                    if stream is not None
-                ]
-                # Detach first so the context manager's close() below cannot
-                # block on a stream an abandoned thread still holds.
-                process.stdout = process.stderr = process.stdin = None
-                for stream in streams:
-                    with contextlib.suppress(OSError, ValueError):
-                        getattr(stream, "raw", stream).close()
-            if timed_out:
-                raise subprocess.TimeoutExpired(command, timeout)
+        except BaseException:
+            # Ctrl-C, most likely. The child is in its own process group, so
+            # the terminal's SIGINT did not reach it or anything it started;
+            # left alone, a grandchild holding a pipe would make the context
+            # manager's close() below wait on it for as long as it lives.
+            if not group_killed:
+                _kill_process_tree(process)
+            _abandon_streams(process)
+            process.wait()
+            raise
+        if any(thread.is_alive() for thread in threads):
+            _abandon_streams(process)
+        if timed_out:
+            process.wait()
+            raise subprocess.TimeoutExpired(command, timeout)
         if exceeded.is_set():
             raise _ProcessOutputLimit
         # Both only when the child itself succeeded. If it exited non-zero it
@@ -1308,7 +1342,13 @@ def _final_component_is_a_symlink(path: Path) -> bool:
 # here runs, so the POSIX behaviour, and its whole ELOOP taxonomy, is
 # unchanged.
 def _still_the_opened_file(path: Path, opened: os.stat_result) -> bool:
-    after = os.lstat(path)
+    try:
+        after = os.lstat(path)
+    except OSError:
+        # Gone (or unreadable) since the open: whatever the descriptor holds,
+        # the path no longer names it, which is the swap this check exists to
+        # catch - a refusal, not a bare FileNotFoundError.
+        return False
     return not _is_link_like(after) and (after.st_dev, after.st_ino) == (
         opened.st_dev,
         opened.st_ino,

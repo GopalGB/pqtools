@@ -46,6 +46,12 @@ from .core import FileSnapshot, MQueryError
 # treat it as one. Callers asking the broader question "is this path a
 # container rather than a bare .pq" want `is_container` instead.
 _CONTAINER_SUFFIXES = (".xlsx", ".pbix", ".pbit")
+# The largest single zip member read, decompressed. The container itself is
+# capped by size on disk, but a few MiB of zeros can declare gigabytes; a
+# review drove `pq list` to 3 GB of memory with a 1.5 MB .pbix. Generous,
+# because a real workbook's sheet XML can be large; `zipfile` stops reading
+# a member at its declared size, so checking that size is enough.
+_MAX_MEMBER_BYTES = 256 * 1024 * 1024
 PROJECT_SUFFIXES = frozenset({*_CONTAINER_SUFFIXES, ".pbip"})
 
 
@@ -206,6 +212,29 @@ def _pack_blob(blob: MashupBlob) -> bytes:
     return b"".join(parts)
 
 
+class _MemberTooLarge(ContainerError):
+    pass
+
+
+def _read_member(
+    archive: zipfile.ZipFile,
+    member: str | zipfile.ZipInfo,
+    container_name: str,
+    limit: int | None = None,
+) -> bytes:
+    """`archive.read(member)`, refused if it declares more than `limit` bytes
+    (`_MAX_MEMBER_BYTES` unless given)."""
+    if limit is None:
+        limit = _MAX_MEMBER_BYTES
+    info = member if isinstance(member, zipfile.ZipInfo) else archive.getinfo(member)
+    if info.file_size > limit:
+        raise _MemberTooLarge(
+            f"{container_name}: {info.filename} would decompress to "
+            f"{info.file_size} bytes, over the {limit}-byte limit"
+        )
+    return archive.read(info)
+
+
 def _section1_text(package_parts: bytes, container_name: str) -> str:
     try:
         inner = zipfile.ZipFile(io.BytesIO(package_parts))
@@ -217,7 +246,7 @@ def _section1_text(package_parts: bytes, container_name: str) -> str:
         raise ContainerError(
             f"{container_name}: DataMashup inner zip has no Formulas/Section1.m"
         )
-    raw = inner.read("Formulas/Section1.m")
+    raw = _read_member(inner, "Formulas/Section1.m", container_name, core.MAX_BYTES)
     try:
         return raw.decode("utf-8", "strict")
     except UnicodeDecodeError as error:
@@ -238,7 +267,9 @@ def _locate(data: bytes, container_name: str) -> _Located:
         if "DataMashup" not in PurePosixPath(name).name:
             continue
         try:
-            blob = _parse_blob(archive.read(name), container_name)
+            blob = _parse_blob(
+                _read_member(archive, name, container_name), container_name
+            )
             m_text = _section1_text(blob.package_parts, container_name)
         except ContainerError as error:
             direct_error = error
@@ -249,7 +280,12 @@ def _locate(data: bytes, container_name: str) -> _Located:
     for name in names:
         if not name.lower().endswith(".xml"):
             continue
-        xml_bytes = archive.read(name)
+        try:
+            xml_bytes = _read_member(archive, name, container_name)
+        except _MemberTooLarge:
+            # Searched for an embedded DataMashup only; a part this large is
+            # a sheet, not the small customXml item that holds one.
+            continue
         try:
             xml_text, xml_codec, bom_length = _decode_xml(xml_bytes)
         except (UnicodeDecodeError, LookupError):
@@ -299,7 +335,10 @@ def _replace_zip_member(
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as source:
             infos = source.infolist()
-            contents = {info.filename: source.read(info) for info in infos}
+            contents = {
+                info.filename: _read_member(source, info, container_name)
+                for info in infos
+            }
     except zipfile.BadZipFile as error:
         raise ContainerError(f"{container_name}: not a zip archive") from error
     if member not in contents:

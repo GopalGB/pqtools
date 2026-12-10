@@ -526,12 +526,31 @@ def _folder_root(value: Any, what: str, ctx: _Ctx) -> Path:
     return root
 
 
+def _readable(child: Path, what: str, ctx: _Ctx) -> bool:
+    """Whether the policy lets this entry be listed at all.
+
+    Under `file_roots`, a symlink inside the folder that leads out of every
+    root is left out of the listing: its row would carry the outside file's
+    size and dates, which is reading it in part.
+    """
+    policy = getattr(ctx, "io", None)
+    if policy is None or not policy.file_roots:
+        return True
+    try:
+        policy.check_file(child, what=what)
+    except IOBlockedError:
+        return False
+    return True
+
+
 def _folder_files(args: list[Any], ctx: _Ctx) -> Any:
     """``Folder.Files(path)`` - every file beneath ``path``, recursively."""
     _arity("Folder.Files", args, 1, 2)
     root = _folder_root(args[0], "Folder.Files", ctx)
     return [
-        _stat_row(child, root) for child in sorted(root.rglob("*")) if child.is_file()
+        _stat_row(child, root)
+        for child in sorted(root.rglob("*"))
+        if _readable(child, "Folder.Files", ctx) and child.is_file()
     ]
 
 
@@ -539,7 +558,11 @@ def _folder_contents(args: list[Any], ctx: _Ctx) -> Any:
     """``Folder.Contents(path)`` - the immediate children, files and folders."""
     _arity("Folder.Contents", args, 1, 2)
     root = _folder_root(args[0], "Folder.Contents", ctx)
-    return [_stat_row(child, root) for child in sorted(root.iterdir())]
+    return [
+        _stat_row(child, root)
+        for child in sorted(root.iterdir())
+        if _readable(child, "Folder.Contents", ctx)
+    ]
 
 
 # --------------------------------------------------------------------------

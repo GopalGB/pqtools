@@ -257,10 +257,12 @@ class Server:
                 {
                     "title": "List the queries in a Power BI or Excel file",
                     "description": (
-                        "List every Power Query query stored in a .pbix, .pbit, "
-                        ".xlsx or .pbip file (or a section document) without "
-                        "opening Power BI or Excel. Each name works as `member` "
-                        "for pq_show_query and pq_eval."
+                        "List every Power Query query stored in a .pbix, .pbit "
+                        "or .xlsx file (or a section document) without opening "
+                        "Power BI or Excel. Each name works as `member` for "
+                        "pq_show_query and pq_eval. A .pbip project's queries "
+                        "are not listed yet: pq_check and pq_dependencies take "
+                        "a .pbip path directly."
                     ),
                     "inputSchema": _schema({"path": _PATH}, ["path"]),
                     "annotations": _annotations(),
@@ -272,7 +274,7 @@ class Server:
                     "title": "Show a query's M source",
                     "description": (
                         "Return the M source of one query inside a .pbix/.pbit/"
-                        ".xlsx/.pbip file or section document. Never runs it."
+                        ".xlsx file or section document. Never runs it."
                     ),
                     "inputSchema": _schema(
                         {"path": _PATH, "member": _MEMBER}, ["path"]
@@ -322,36 +324,72 @@ class Server:
     # ------------------------------------------------------------------ wire
 
     def serve(self, reader: IO[bytes], writer: IO[bytes]) -> None:
-        """Answer messages from `reader` until it closes."""
+        """Answer messages from `reader` until it closes.
+
+        No single message may end the session: whatever one line does - JSON
+        nested deeper than the decoder recurses, a reply that will not
+        serialise, a bug in a tool - it gets an error reply and the next line
+        is read as usual.
+        """
         for raw in iter(reader.readline, b""):
             line = raw.strip()
             if not line:
                 continue
             try:
-                message = json.loads(line)
-            except ValueError:
-                self._send(writer, _error(None, PARSE_ERROR, "Parse error"))
-                continue
-            if isinstance(message, list):
-                # JSON-RPC batches were part of 2025-03-26 only; answering one
-                # costs nothing and keeps that revision whole.
-                if not message:
-                    self._send(writer, _error(None, INVALID_REQUEST, "Empty batch"))
-                    continue
-                replies = [r for r in map(self.handle, message) if r is not None]
-                if replies:
-                    self._send(writer, replies)
-                continue
-            reply = self.handle(message)
+                reply = self._reply_to(line)
+            except Exception as error:  # pragma: no cover - a bug in this module
+                reply = _error(None, INTERNAL_ERROR, type(error).__name__)
             if reply is not None:
-                self._send(writer, reply)
+                self._send_safely(writer, reply)
+
+    def _reply_to(self, line: bytes) -> Any:
+        try:
+            message = json.loads(line)
+        except (ValueError, RecursionError):
+            # RecursionError: `[[[[...` deeper than the decoder recurses is
+            # malformed input, not a reason to stop serving.
+            return _error(None, PARSE_ERROR, "Parse error")
+        if isinstance(message, list):
+            # JSON-RPC batches were part of 2025-03-26 only; answering one
+            # costs nothing and keeps that revision whole.
+            if not message:
+                return _error(None, INVALID_REQUEST, "Empty batch")
+            replies = [r for r in map(self.handle, message) if r is not None]
+            return replies or None
+        return self.handle(message)
+
+    def _send_safely(self, writer: IO[bytes], reply: Any) -> None:
+        try:
+            self._send(writer, reply)
+        except (ValueError, TypeError, RecursionError) as error:
+            # Nothing was written: `_send` encodes the whole message first.
+            request_id = reply.get("id") if isinstance(reply, dict) else None
+            self._send(
+                writer,
+                _error(
+                    request_id,
+                    INTERNAL_ERROR,
+                    f"the reply could not be encoded ({type(error).__name__})",
+                ),
+            )
 
     @staticmethod
     def _send(writer: IO[bytes], payload: Any) -> None:
         # `json.dumps` escapes every newline inside a string, so one message
         # is always exactly one line, which is the whole stdio framing rule.
-        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        writer.write(data.encode("utf-8") + b"\n")
+        try:
+            data = json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate - from a data file, `Character.FromNumber(55296)`
+            # or a request echoed back - has no UTF-8 form, and the error
+            # escaped the loop and ended the session. ASCII JSON writes it as
+            # a \ud800 escape, which is valid JSON and loses nothing.
+            data = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode(
+                "ascii"
+            )
+        writer.write(data + b"\n")
         writer.flush()
 
     def handle(self, message: Any) -> dict[str, Any] | None:
@@ -360,10 +398,12 @@ class Server:
             request_id = message.get("id") if isinstance(message, dict) else None
             return _error(request_id, INVALID_REQUEST, "Invalid Request")
         method = message.get("method")
-        if "id" not in message:
+        if "id" not in message or (
+            "method" not in message and ("result" in message or "error" in message)
+        ):
             # A notification (`notifications/initialized`, `.../cancelled`)
-            # or a reply to a request this server never sends. Neither is
-            # ever answered.
+            # or a client's reply (to a request this server never sends).
+            # Neither is ever answered.
             return None
         request_id = message["id"]
         if not isinstance(method, str):
@@ -425,7 +465,7 @@ class Server:
             "- To test a query, call pq_eval. Queries from Power BI usually read "
             "a path from the author's machine; `bind` that step (usually "
             "`Source`) to a local .csv/.json file instead.\n"
-            "- For a .pbix/.pbit/.xlsx/.pbip file: pq_list_queries, then "
+            "- For a .pbix/.pbit/.xlsx file: pq_list_queries, then "
             "pq_show_query or pq_eval with `member`.\n"
             "- Unsure whether a function is supported? pq_explain.\n"
             "pqtools never approximates: an unsupported construct is a typed "
@@ -440,8 +480,8 @@ class Server:
 
     def _call(self, request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
-        if name not in self.tools:
-            return _error(request_id, INVALID_PARAMS, f"Unknown tool: {name}")
+        if not isinstance(name, str) or name not in self.tools:
+            return _error(request_id, INVALID_PARAMS, f"Unknown tool: {name!r}")
         arguments = params.get("arguments")
         if arguments is None:
             arguments = {}
@@ -462,6 +502,21 @@ class Server:
             payload = {
                 "code": "M_EVAL_ERROR",
                 "message": "the query nests too deeply to evaluate",
+            }
+            return _result(request_id, _content(payload, is_error=True))
+        except MemoryError:
+            payload = {
+                "code": "M_EVAL_ERROR",
+                "message": "the query ran out of memory",
+            }
+            return _result(request_id, _content(payload, is_error=True))
+        except (ValueError, RuntimeError) as error:
+            # Raised by Python under a builtin, not by pqtools' own checks -
+            # `Number.Factorial(200000)` hits int-to-text's digit limit, say.
+            # Still a failure of this query, so the model gets it as one.
+            payload = {
+                "code": "M_EVAL_ERROR",
+                "message": f"{type(error).__name__}: {error}",
             }
             return _result(request_id, _content(payload, is_error=True))
         return _result(request_id, _content(value, is_error=False))
@@ -513,7 +568,9 @@ class Server:
         if path is None:
             found = [item.as_dict() for item in check(source, "<source>")]
         else:
-            found = self._cli_json(["check", _literal(path), "--json"], ok={0, 2})
+            found = self._cli_json(
+                ["check", _literal(path, "check"), "--json"], ok={0, 2}
+            )
         for item in found:
             help_ = diagnostic_help(str(item.get("code", "")))
             if help_ is not None:
@@ -532,7 +589,7 @@ class Server:
         if path is None:
             return format_source(source)
         if cli._is_container(path):
-            return self._cli_text(["format", _literal(path)])
+            return self._cli_text(["format", _literal(path, "format")])
         return format_source(cli._source(path))
 
     def _rename(self, arguments: dict[str, Any]) -> Any:
@@ -543,14 +600,14 @@ class Server:
             return rename(source, old, new)
         if cli._is_container(path):
             return self._cli_text(
-                ["rename", _literal(path), "--old", old, "--new", new]
+                ["rename", _literal(path, "rename"), "--old", old, "--new", new]
             )
         return rename(cli._source(path), old, new)
 
     def _list(self, arguments: dict[str, Any]) -> Any:
         _known(arguments, {"path"})
         path = self._path(_required_str(arguments, "path"), "path")
-        return self._cli_json(["list", _literal(path), "--json"], ok={0})
+        return self._cli_json(["list", _literal(path, "list"), "--json"], ok={0})
 
     def _show(self, arguments: dict[str, Any]) -> Any:
         _known(arguments, {"path", "member"})
@@ -567,7 +624,9 @@ class Server:
         source, path = self._source_or_path(arguments)
         if path is None:
             return dependencies(source)
-        return self._cli_json(["dependencies", _literal(path), "--json"], ok={0})
+        return self._cli_json(
+            ["dependencies", _literal(path, "dependencies"), "--json"], ok={0}
+        )
 
     # --------------------------------------------------------------- helpers
 
@@ -585,9 +644,12 @@ class Server:
 
     def _path(self, raw: Any, what: str) -> Path:
         """A tool's path argument, resolved and confined to the roots."""
-        if not isinstance(raw, str) or not raw.strip():
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
             raise ArgumentError(f"`{what}` must be a non-empty path")
-        path = Path(raw).expanduser()
+        try:
+            path = Path(raw).expanduser()
+        except RuntimeError as error:  # `~nosuchuser/...`
+            raise ArgumentError(f"`{what}`: {error}") from error
         if not path.is_absolute():
             path = self.base / path
         self.policy.check_file(path, what=what)
@@ -678,13 +740,16 @@ def _content(value: Any, is_error: bool) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def _literal(path: Path) -> str:
-    """`path` as a CLI argument that cannot be glob-expanded.
+def _literal(path: Path, verb: str) -> str:
+    """`path` as an argument to `pq verb` that names exactly this one file.
 
-    Several verbs expand globs, and the root check ran on this one path - a
-    pattern must not be able to widen it to files that were never checked.
+    The verbs in `cli._BATCH_VERBS` expand globs, and the root check ran on
+    this one path - a pattern must not be able to widen it to files that were
+    never checked - so for those it is escaped. The others take the path as
+    it is: escaping it there turned `report[1].xlsx` into a file name that
+    does not exist.
     """
-    return glob.escape(str(path))
+    return glob.escape(str(path)) if verb in cli._BATCH_VERBS else str(path)
 
 
 def _known(arguments: dict[str, Any], allowed: set[str]) -> None:
@@ -776,6 +841,10 @@ def main(argv: list[str] | None = None) -> int:
         file_roots=tuple(roots),
     )
     server = Server(policy)
+    # A relative path in a tool argument resolves against the first root;
+    # one inside M (`File.Contents("data.csv")`) resolves against the
+    # working directory. Making them the same directory means the two agree.
+    os.chdir(roots[0])
     # stderr only: stdout carries the protocol and nothing else.
     print(
         f"pqtools-mcp {server.version} on stdio; readable roots: {', '.join(roots)}",

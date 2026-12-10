@@ -78,6 +78,38 @@ Found by the first CI run of the 0.10.0 code on Windows:
   not ship. It now falls back to `sha256sum`, normalised so the digest is the
   same whichever tool computed it.
 
+Found by an independent review of this release before it was tagged:
+
+- **One message could end an MCP session.** JSON nested deeper than the
+  decoder recurses, or a lone UTF-16 surrogate in any reply - from a data file,
+  `Character.FromNumber(55296)`, or an id echoed back - stopped the server
+  with a traceback. Every message now gets a reply and the session goes on;
+  a surrogate is sent as a `\ud800` escape. A client's reply is no longer
+  answered, and a tool name that is not a string is `-32602`.
+- **`File.Contents` under `--root` checked the path, then read it,** so a
+  symlink swapped in between could lead out of the root. It now opens the file
+  once and checks what the descriptor actually holds. It also refuses
+  anything that is not a regular file, so a FIFO no longer hangs the server.
+- `Folder.Files` / `Folder.Contents` under `--root` listed a symlink leading
+  out of the root with the outside file's size and dates; it is left out.
+- Relative paths inside M resolve against the MCP server's first root, as
+  relative tool arguments already did.
+- `pq_rename` on a container path with `[`, `*` or `?` in it looked for a file
+  that does not exist (the path was glob-escaped for a verb that takes it
+  as it is).
+- A `.pbix`/`.xlsx` member is no longer read if it declares more than
+  256 MiB decompressed (a 1.5 MB file drove `pq list` to 3 GB of memory).
+- **The process-group kill could reach an unrelated process.** When a
+  grandchild that had left the group still held a pipe, the runner reaped the
+  child first and killed its group later, by which time the pid could have
+  been reused. The child is now reaped last, so its pid stays reserved.
+  Ctrl-C while a grandchild held a pipe also hung until that grandchild
+  exited; it now returns at once.
+- Docs and the agent skill claimed more than is true: `pq list` / `pq show`
+  on a `.pbip` (they do not see its queries yet), "exact Power Query
+  semantics", "pure Python" (Node.js 22 runs the parser), and a stale "never
+  runs a connector". All corrected.
+
 ## 0.10.0 - tagged 2026-09-15, never published
 
 The release job failed on the two Linux-only test failures fixed in 0.11.0, so

@@ -1,7 +1,9 @@
 import ast
+import contextlib
 import inspect
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -325,7 +327,21 @@ def test_timeout_teardown_never_closes_a_descriptor_by_number() -> None:
     """
     # Parsed, not grepped: the comment explaining the defect quotes the very
     # call this forbids, and a text search would fail on its own explanation.
-    tree = ast.parse(textwrap.dedent(inspect.getsource(_run_process_bounded)))
+    # The close itself lives in `_abandon_streams`, which the runner calls.
+    runner = ast.parse(textwrap.dedent(inspect.getsource(_run_process_bounded)))
+    runner_calls = [
+        ast.unparse(node.func)
+        for node in ast.walk(runner)
+        if isinstance(node, ast.Call)
+    ]
+    assert "_abandon_streams" in runner_calls, runner_calls
+    tree = ast.Module(
+        body=[
+            runner,
+            ast.parse(textwrap.dedent(inspect.getsource(core._abandon_streams))),
+        ],
+        type_ignores=[],
+    )
     calls = [
         ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)
     ]
@@ -537,6 +553,99 @@ def test_process_timeout_survives_grandchild_holding_stdout():
     with pytest.raises(subprocess.TimeoutExpired):
         _run_process_bounded(command, None, 2)
     assert time.monotonic() - start < 10
+
+
+def _child_leaving_a_session_grandchild(pidfile: Path, seconds: int) -> list[str]:
+    """A child that exits at once, leaving a grandchild in a session of its
+    own - outside the child's process group - that holds the child's stdout
+    and stderr open for `seconds`. Its pid goes to `pidfile` for cleanup."""
+    return [
+        sys.executable,
+        "-c",
+        "import subprocess, sys; "
+        "g = subprocess.Popen([sys.executable, '-c', "
+        f"'import time; time.sleep({seconds})'], start_new_session=True); "
+        f"open({str(pidfile)!r}, 'w').write(str(g.pid))",
+    ]
+
+
+def _kill_pid_in(pidfile: Path) -> None:
+    with contextlib.suppress(OSError, ValueError):
+        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "waitid") or not hasattr(os, "WNOWAIT"),
+    reason="needs waitid(WNOWAIT) to see, without reaping, that the child is unreaped",
+)
+def test_the_group_kill_happens_while_the_child_still_holds_its_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process group id is the child's pid. The runner used to reap the
+    child as soon as it exited and kill its group later, when a grandchild
+    that had left the group still held a pipe - by then the pid was free,
+    and an unrelated process the OS had given it would take the SIGKILL.
+    (A review reproduced exactly that by forcing the pid's reuse.) The child
+    must still be unreaped - a zombie keeps its pid reserved - when its
+    group is killed.
+
+    Positive control: the runner that called `process.wait()` first fails
+    this: the child is already reaped when `killpg` runs.
+    """
+    seen: list[tuple[int, bool]] = []
+    real_killpg = os.killpg
+
+    def killpg(pgid: int, sig: int) -> None:
+        try:
+            os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            unreaped = True
+        except ChildProcessError:
+            unreaped = False
+        seen.append((pgid, unreaped))
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(core.os, "killpg", killpg)
+    pidfile = tmp_path / "grandchild.pid"
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            _run_process_bounded(
+                _child_leaving_a_session_grandchild(pidfile, 30), None, 1
+            )
+    finally:
+        _kill_pid_in(pidfile)
+    assert seen, "the grandchild held the pipes, so the group should be killed"
+    assert all(unreaped for _, unreaped in seen), seen
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX-only: process groups and a real SIGINT"
+)
+def test_ctrl_c_while_a_grandchild_holds_a_pipe_returns_promptly(
+    tmp_path: Path,
+) -> None:
+    """The child runs in its own process group, so the terminal's SIGINT no
+    longer reaches it. Ctrl-C while the runner waited on its reader threads
+    used to skip the teardown, and the context manager's close() then waited
+    on the stuck reader for as long as the grandchild lived.
+
+    Positive control: that runner raises KeyboardInterrupt only when the
+    grandchild exits, 10 s in.
+    """
+    if signal.getsignal(signal.SIGINT) is not signal.default_int_handler:
+        pytest.skip("SIGINT is not the default KeyboardInterrupt handler here")
+    pidfile = tmp_path / "grandchild.pid"
+    timer = threading.Timer(0.7, os.kill, (os.getpid(), signal.SIGINT))
+    start = time.monotonic()
+    try:
+        timer.start()
+        with pytest.raises(KeyboardInterrupt):
+            _run_process_bounded(
+                _child_leaving_a_session_grandchild(pidfile, 10), None, 20
+            )
+    finally:
+        timer.cancel()
+        _kill_pid_in(pidfile)
+    assert time.monotonic() - start < 6
 
 
 @pytest.mark.skipif(

@@ -23,7 +23,10 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import stat
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .core import MQueryError
@@ -92,6 +95,49 @@ class IOPolicy:
             "CLI); otherwise allow its folder with `pqtools-mcp --root DIR` "
             "(or IOPolicy(file_roots=...))."
         )
+
+    def read_file(self, path: str | os.PathLike[str], *, what: str) -> bytes:
+        """Read a local file this policy permits, with the check bound to it.
+
+        With no roots this is a plain read, as it always was. With roots,
+        checking the PATH and then reading it left a window: a symlink swapped
+        between the two led out of the root (a review won 402 of 4,000 such
+        races). So the file is opened once, and then the OS is asked what the
+        descriptor actually holds; it is that file, not the path, that must be
+        inside a root. Opened non-blocking and refused unless regular, so a
+        FIFO cannot hang the caller and a device cannot be read.
+        """
+        if not self.file_roots:
+            return Path(path).read_bytes()
+        self.check_file(path, what=what)
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                raise IOBlockedError(
+                    f"{what}: {os.fspath(path)} is not a regular file; only "
+                    "regular files are read under --root confinement"
+                )
+            held = _path_of_descriptor(fd)
+            if held is not None:
+                self.check_file(held, what=what)
+            else:
+                # No way to ask this OS what was opened (Windows): the path
+                # must still resolve inside a root and name the same file.
+                # Weaker - a directory inside the root renamed in between can
+                # still race it - and said so in SUPPORT-MATRIX.md.
+                real = os.path.realpath(path)
+                self.check_file(real, what=what)
+                now = os.stat(real, follow_symlinks=False)
+                if (now.st_dev, now.st_ino) != (opened.st_dev, opened.st_ino):
+                    raise IOBlockedError(
+                        f"{what}: {os.fspath(path)} changed while it was opened"
+                    )
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
 
     def check_net(self, url: str, *, what: str) -> None:
         """Permit an HTTP(S) fetch, or explain which flag would."""
@@ -170,3 +216,21 @@ class IOPolicy:
 DENY_ALL = IOPolicy()
 
 __all__ = ["DENY_ALL", "IOBlockedError", "IOPolicy"]
+
+
+def _path_of_descriptor(fd: int) -> str | None:
+    """The path of the file `fd` holds, as the kernel names it, or None."""
+    if sys.platform.startswith("linux"):
+        try:
+            return os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:  # no /proc mounted
+            return None
+    if sys.platform == "darwin":
+        import fcntl
+
+        try:
+            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        except (OSError, AttributeError):
+            return None
+        return os.fsdecode(raw.split(b"\0", 1)[0])
+    return None

@@ -27,7 +27,9 @@ code mean?), `pq_dependencies`. Each takes M as `source` or a file as `path`.
 
 The server is read-only - no tool writes a file - and confined: every path a
 tool or a query reads must sit inside its `--root` directories (default: where
-it was started), or the call fails with `M_IO_BLOCKED`. Network and database
+it was started; relative paths resolve against the first root), or the call
+fails with `M_IO_BLOCKED`. Not covered: a file hard-linked into a root, and no
+per-call time or memory limit (SUPPORT-MATRIX.md). Network and database
 connectors are off unless the human started it with `--allow-net` /
 `--allow-db`; no tool argument enables them. A failed call returns the same
 typed code as the CLI (table below) with `isError` set - read it, do not retry

@@ -149,10 +149,17 @@ Without uv: `pip install pqtools`, then use `pqtools-mcp` as the command.
 **Safe by construction.** No tool writes, renames or deletes a file - edits
 come back as text. Every path a tool or a query touches (`File.Contents`,
 `Folder.Files`, `bind` files) must be inside the `--root` directories (default:
-the directory the server starts in), through `..` and symlinks alike. Network
-and database connectors stay off unless you start the server with
-`--allow-net` / `--allow-db`; no tool argument can turn them on. Run
-`pqtools-mcp --help` for every option.
+the directory the server starts in), through `..` and symlinks alike, and
+relative paths resolve against the first root. Network and database connectors
+stay off unless you start the server with `--allow-net` / `--allow-db`; no tool
+argument can turn them on. Run `pqtools-mcp --help` for every option.
+
+Not covered: a file hard-linked into a root from outside, and - on Windows - a
+directory renamed inside the root mid-call by another process. There is no
+per-call time or memory limit, so a query that asks one builtin for something
+huge can run long; run the server under your OS's limits if it evaluates
+queries nobody reviewed. [SUPPORT-MATRIX.md](https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md#tool-level-gaps-named)
+has the details.
 
 ---
 

@@ -236,7 +236,7 @@ last one.
 
 ## Tool-level gaps, named
 
-The sections above are about M. These three are about the tool, and they are
+The sections above are about M. These are about the tool, and they are
 listed for the same reason: a gap a user can discover by being wrong is worse
 than one stated here. Each is a typed refusal today, not a silent partial
 answer.
@@ -260,10 +260,30 @@ format from a service this package cannot test against offline, and a decode
 that is subtly wrong produces plausible rows, which is the one failure this
 package promises not to have.
 
-**`.pbip` / TMDL write-back.** `.pbip` projects are readable. Writing to them
-raises `SafeWriteError`. TMDL round-trip fidelity - preserving everything the
+**`.pbip` / TMDL.** `.pbip` projects are readable by `check`, `parse`,
+`dependencies` and an `eval` of a project that holds one query. `list`, `show`
+and `--member` do not see a `.pbip`'s queries yet: they look for the `shared`
+members of a section document, and TMDL stores each query as a partition.
+Writing to a `.pbip` raises `SafeWriteError`. TMDL round-trip fidelity - preserving everything the
 format carries that this package does not model - is a separate piece of work,
 and a partial write to a project file is a corrupted project.
+
+**What the MCP server's confinement does not cover.** Every path a tool or a
+query reads must be inside `--root`, through `..` and symlinks, and
+`File.Contents` checks the file it actually opened, not only the path it was
+given. Three things remain:
+
+- A file **hard-linked** into a root from outside it reads as inside: a hard
+  link is the same file, with no outside path to refuse.
+- On **Windows**, which cannot be asked what an open descriptor holds, the
+  check after opening compares file identity instead. A directory inside the
+  root renamed at the wrong moment by another process can still race it.
+- **No time or memory limit per call.** The evaluator's step budget stops
+  runaway iteration, but a single builtin can still run long or use a lot of
+  memory - `Number.Power(7, 50000000)`, `Text.Repeat` of a large text. The
+  server answers one call at a time, so such a call delays the next. Run it
+  under the operating system's own limits if it evaluates queries nobody
+  reviewed.
 
 ## What enforces this file
 

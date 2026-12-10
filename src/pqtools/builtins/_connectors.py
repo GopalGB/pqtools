@@ -114,6 +114,9 @@ def _file_contents(args: list[Any], ctx: _Ctx) -> Any:
         )
     if path.is_dir():
         raise EvalError(f"File.Contents: not a file: {raw}")
+    if policy is not None:
+        # One open, checked against the roots for what it actually opened.
+        return policy.read_file(path, what="File.Contents")
     return path.read_bytes()
 
 

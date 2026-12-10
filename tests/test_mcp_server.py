@@ -380,7 +380,9 @@ def test_long_output_is_cut_and_says_so() -> None:
     assert len(text) < mcp_server.MAX_RESULT_CHARS + 200
 
 
-def _session(root: Path, lines: list[str]) -> list[dict[str, Any]]:
+def _session(
+    root: Path, lines: list[str], cwd: Path | None = None
+) -> list[dict[str, Any]]:
     """Run the real server process on `lines`; return every reply it wrote."""
     completed = subprocess.run(
         [sys.executable, "-m", "pqtools.mcp_server", "--root", str(root)],
@@ -388,6 +390,7 @@ def _session(root: Path, lines: list[str]) -> list[dict[str, Any]]:
         capture_output=True,
         timeout=120,
         check=False,
+        cwd=cwd,
     )
     assert completed.returncode == 0, completed.stderr.decode()
     # Every byte on stdout is protocol: one JSON value per line, nothing else.
@@ -478,3 +481,185 @@ def test_the_installed_entry_point_reports_its_version() -> None:
     )
     assert completed.returncode == 0
     assert completed.stdout.startswith("pqtools-mcp ")
+
+
+# ------------------------------------------------- found by the 0.11.0 review
+
+
+def test_no_single_message_ends_the_session(tmp_path: Path) -> None:
+    """Each of these ended the server process, or was answered when it must
+    not be; the session must survive all of them and still answer a ping.
+
+    Positive control: before the fix, the first line (JSON nested deeper than
+    the decoder recurses) ended the process with a RecursionError traceback,
+    and a lone surrogate in any reply ended it with a UnicodeEncodeError.
+    """
+
+    def call(id_: Any, name: Any, arguments: dict[str, Any]) -> str:
+        return json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": id_,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+
+    lines = [
+        "[" * 100_000,
+        '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
+        '{"jsonrpc":"2.0","id":3,"method":"no\\ud800"}',
+        call(4, "pq_eval", {"source": "Character.FromNumber(55296)"}),
+        call(5, ["pq_eval"], {}),
+        '{"jsonrpc":"2.0","id":6,"result":{}}',
+        '{"jsonrpc":"2.0","id":7,"method":"ping"}',
+    ]
+    replies = {json.dumps(r.get("id")): r for r in _session(tmp_path, lines)}
+    assert replies["null"]["error"]["code"] == mcp_server.PARSE_ERROR
+    assert replies[json.dumps("\ud800")]["result"] == {}
+    assert replies["3"]["error"]["code"] == mcp_server.METHOD_NOT_FOUND
+    assert replies["4"]["result"]["isError"] is False
+    assert (
+        "\ud800" in json.loads(replies["4"]["result"]["content"][0]["text"])["result"]
+    )
+    assert replies["5"]["error"]["code"] == mcp_server.INVALID_PARAMS
+    assert "6" not in replies, "a client's reply is never answered"
+    assert replies["7"]["result"] == {}
+
+
+def test_relative_paths_inside_m_resolve_against_the_first_root(
+    jail: Path, tmp_path: Path
+) -> None:
+    """A relative `path` argument resolved against the first root, but a
+    relative path inside the M resolved against the server's working
+    directory - and was then refused as "outside" a root it was in."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "pq_eval",
+            "arguments": {"source": 'Text.FromBinary(File.Contents("data.csv"))'},
+        },
+    }
+    (reply,) = _session(jail, [json.dumps(request)], cwd=elsewhere)
+    assert reply["result"]["isError"] is False, reply
+    text = json.loads(reply["result"]["content"][0]["text"])["result"]
+    assert text.startswith("a,b")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_link_swapped_after_the_check_does_not_lead_out(
+    jail: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File.Contents checked the PATH, then read it: a symlink swapped in
+    between led out of the root (a review won 402 of 4,000 such races). The
+    swap is forced here: the link names a file inside the root whenever the
+    path is checked, and the secret outside it the moment the check returns.
+
+    Positive control: the read-the-path-after-checking-it code returns the
+    secret.
+    """
+    inside = jail / "data.csv"
+    outside = jail.parent / "secret.txt"
+    link = jail / "flip.csv"
+
+    def point(target: Path) -> None:
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+
+    try:
+        point(inside)
+    except OSError:  # pragma: no cover - Windows without the privilege
+        pytest.skip("cannot create symlinks here")
+    real_check = IOPolicy.check_file
+
+    def racing_check(self: IOPolicy, path: Any, *, what: str) -> None:
+        swapped = Path(path) == link
+        if swapped:
+            point(inside)
+        real_check(self, path, what=what)
+        if swapped:
+            point(outside)
+
+    monkeypatch.setattr(IOPolicy, "check_file", racing_check)
+    message = _fails(
+        _server(jail),
+        "pq_eval",
+        "M_IO_BLOCKED",
+        source=f'Text.FromBinary(File.Contents("{link.as_posix()}"))',
+    )
+    assert "TOP SECRET" not in message
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_file_contents_on_a_fifo_is_refused_not_a_hang(jail: Path) -> None:
+    """Opening a FIFO with no writer blocks forever, and the server answers
+    one message at a time, so one such call hung every later request too.
+
+    Positive control: the plain read never answers (the session times out).
+    """
+    fifo = jail / "pipe"
+    os.mkfifo(fifo)
+    source = f'Text.FromBinary(File.Contents("{fifo.as_posix()}"))'
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "pq_eval", "arguments": {"source": source}},
+    }
+    (reply,) = _session(jail, [json.dumps(request)])
+    payload = json.loads(reply["result"]["content"][0]["text"])
+    assert payload["code"] == "M_IO_BLOCKED", payload
+    assert "not a regular file" in payload["message"]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_folder_listing_leaves_out_a_link_that_leads_out(jail: Path) -> None:
+    """Folder.Files listed `root/link.csv -> ../secret.txt` with the outside
+    file's size and dates; under the roots it is left out of the listing."""
+    try:
+        (jail / "link.csv").symlink_to(jail.parent / "secret.txt")
+    except OSError:  # pragma: no cover - Windows without the privilege
+        pytest.skip("cannot create symlinks here")
+    server = _server(jail)
+    for builtin in ("Folder.Files", "Folder.Contents"):
+        reply = _ok(
+            server,
+            "pq_eval",
+            source=f'Table.Column({builtin}("{jail.as_posix()}"), "Name")',
+        )
+        assert "data.csv" in reply["result"]
+        assert "link.csv" not in reply["result"], builtin
+
+
+def test_rename_takes_a_path_with_glob_characters_as_it_is(tmp_path: Path) -> None:
+    """The path was glob-escaped for every verb, but `rename` does not expand
+    globs, so `report[1]` became a name that does not exist."""
+    folder = tmp_path / "we[1]rd"
+    folder.mkdir()
+    (folder / "q.pq").write_text("let Source = 1, B = Source + 1 in B")
+    reply = _ok(_server(tmp_path), "pq_rename", path="we[1]rd", old="Source", new="Src")
+    assert "Src = 1" in reply
+
+
+def test_a_zip_member_that_would_decompress_past_the_limit_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 1.5 MB .pbix whose DataMashup declared 1.5 GiB of zeros drove
+    `pq_list_queries` to 3 GB of memory. The declared size is checked before
+    a member is read. (The limit is lowered here so the test stays small.)"""
+    import zipfile
+
+    from pqtools import containers
+
+    monkeypatch.setattr(containers, "_MAX_MEMBER_BYTES", 1000)
+    report = tmp_path / "bomb.pbix"
+    with zipfile.ZipFile(report, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("DataMashup", b"\0" * 100_000)
+    message = _fails(
+        _server(tmp_path), "pq_list_queries", "M_CONTAINER_ERROR", path="bomb.pbix"
+    )
+    assert "over the 1000-byte limit" in message
