@@ -4,7 +4,7 @@ All notable changes to pqtools. Versions follow [semver](https://semver.org);
 while the major version is 0, a minor release may change behaviour, and says so
 here.
 
-## 0.11.0 - unreleased
+## 0.11.0 - 2026-12-10
 
 The first release since 0.8.0 to reach PyPI. It contains all of 0.10.0 below,
 which was tagged but never published, plus:
@@ -28,7 +28,9 @@ which was tagged but never published, plus:
   skill that teaches the M idioms models usually get wrong:
   `/plugin marketplace add GopalGB/pqtools`, then
   `/plugin install pqtools@pqtools`.
-- `server.json` for the official MCP Registry (`io.github.GopalGB/pqtools`).
+- `server.json` for the official MCP Registry (`io.github.GopalGB/pqtools`),
+  and `.github/workflows/publish-mcp.yml`, which lists each release there once
+  PyPI serves it (GitHub OIDC, no stored secret).
 - A `pqtools` command (the same as `pq`) so `uvx pqtools ...` works without
   `--from`, and `python -m pqtools`.
 - New failure code `M_MCP_ARGUMENTS`, with a `pq explain` entry.
