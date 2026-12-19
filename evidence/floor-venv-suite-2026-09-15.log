@@ -18,31 +18,31 @@
 #   extras absent           : pandas, pyarrow, openpyxl, python_calamine all absent (find_spec -> None)
 #   skips: 49 SKIPPED lines accounting for 54, summary says 54
 #
-#   tree digest             : 2221aceaa5f6d34b5acf65f5a5959f708dfc611892bea1cbaa4cad161a73c295
+#   tree digest             : 0cc58c5309a025d3a0518b5d5a1970ff1d8337a533adcd12db071a4f96cbb63e
 #     scripts/floor_digest.sh - the single definition, read by this
 #     script and by release_gate.sh step 9 so the gate cannot certify
 #     a different scope than this header names.
-#     over 131 TRACKED files. Untracked files are refused rather
+#     over 132 TRACKED files. Untracked files are refused rather
 #     than hashed: including them produced a digest no clone, CI run or
 #     review worktree could reproduce. Re-measured after the run:
-#     2221aceaa5f6d34b5acf65f5a5959f708dfc611892bea1cbaa4cad161a73c295
+#     0cc58c5309a025d3a0518b5d5a1970ff1d8337a533adcd12db071a4f96cbb63e
 #
-#   git tree sha (at start) : c8428371871fe0da5d1d111b8a665d68b8fee6a7
-#   git tree sha (at end)   : c8428371871fe0da5d1d111b8a665d68b8fee6a7
-#   pushed tip              : e64acd5
+#   git tree sha (at start) : b205c991ae6a4b5d07fe909fb734546c79bab0e8
+#   git tree sha (at end)   : b205c991ae6a4b5d07fe909fb734546c79bab0e8
+#   pushed tip              : (no upstream)
 #   uncommitted (at start)  : 0 file(s)
 #   uncommitted (at end)    : 0 file(s)
-#   started                 : 2026-12-10T18:10:57Z
-#   finished                : 2026-12-10T18:17:34Z
-#   collected (floor)       : 4338 tests collected in 2.10s
-#   collected (dev)         : 4338 tests collected in 1.94s
+#   started                 : 2026-12-19T00:02:27Z
+#   finished                : 2026-12-19T00:10:06Z
+#   collected (floor)       : 4380 tests collected in 2.14s
+#   collected (dev)         : 4380 tests collected in 2.15s
 #
 ============================= test session starts ==============================
-platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
 rootdir: /home/user/pqtools
 configfile: pyproject.toml
 testpaths: tests
-collected 4338 items
+collected 4380 items
 
 tests/test_adapters.py ..............s.....                              [  0%]
 tests/test_binary_format.py ............................................ [  1%]
@@ -53,8 +53,8 @@ tests/test_builtins_join.py ............................................ [  5%]
 .........                                                                [  5%]
 tests/test_builtins_scalar.py .......................................... [  6%]
 ........................................................................ [  7%]
-....                                                                     [  8%]
-tests/test_builtins_shape.py ........................................... [  9%]
+....                                                                     [  7%]
+tests/test_builtins_shape.py ........................................... [  8%]
 .........................                                                [  9%]
 tests/test_builtins_type.py ............................................ [ 10%]
 .                                                                        [ 10%]
@@ -64,7 +64,7 @@ tests/test_cli_verbs.py ........................................         [ 12%]
 tests/test_comparers.py ................................................ [ 13%]
 .                                                                        [ 13%]
 tests/test_connector_arity_before_policy.py ......                       [ 13%]
-tests/test_connectors.py ...........................                     [ 14%]
+tests/test_connectors.py ...........................                     [ 13%]
 tests/test_container_backup_safety.py .......ss..                        [ 14%]
 tests/test_container_workflow.py ......ssssss......                      [ 14%]
 tests/test_containers.py ............................................sss [ 15%]
@@ -75,12 +75,12 @@ tests/test_corpus.py ...                                                 [ 17%]
 tests/test_culture_formats.py .......................................... [ 18%]
 ........................                                                 [ 18%]
 tests/test_datetime_format_parsing.py ...........................        [ 19%]
-tests/test_distribution_manifests.py ......                              [ 19%]
+tests/test_distribution_manifests.py ............                        [ 19%]
 tests/test_doc_example_shapes.py .................                       [ 19%]
-tests/test_doc_examples.py ............................................. [ 21%]
+tests/test_doc_examples.py ............................................. [ 20%]
 ........................................................................ [ 22%]
 ........................................................................ [ 24%]
-........................................................................ [ 26%]
+........................................................................ [ 25%]
 ........................................................................ [ 27%]
 ........................................................................ [ 29%]
 ........................................................................ [ 30%]
@@ -92,54 +92,55 @@ tests/test_doc_examples.py ............................................. [ 21%]
 ........................................................................ [ 40%]
 ............................................                             [ 41%]
 tests/test_documented_enum_values.py ................................... [ 42%]
-......................                                                   [ 43%]
+......................                                                   [ 42%]
 tests/test_documented_optional_arguments.py ............................ [ 43%]
 .                                                                        [ 43%]
 tests/test_documented_signatures.py .................................... [ 44%]
 ........................................................................ [ 46%]
-........................................................................ [ 48%]
+........................................................................ [ 47%]
 ........................................................................ [ 49%]
 ........................................................................ [ 51%]
-........................................................................ [ 53%]
+........................................................................ [ 52%]
 ........................................................................ [ 54%]
-........................................................................ [ 56%]
-........................................................................ [ 58%]
-...............................................                          [ 59%]
-tests/test_end_to_end.py ..ssss........................s.s.............. [ 60%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+...............................................                          [ 58%]
+tests/test_end_to_end.py ..ssss........................s.s.............. [ 59%]
 .................s.................................s.................... [ 61%]
 ....                                                                     [ 61%]
-tests/test_evaluate.py ................................................. [ 63%]
+tests/test_evaluate.py ................................................. [ 62%]
 ....................                                                     [ 63%]
 tests/test_evidence_captures.py .....                                    [ 63%]
-tests/test_export.py .....ssssssssssssssssssssssss.....                  [ 64%]
+tests/test_export.py .....ssssssssssssssssssssssss.....                  [ 63%]
 tests/test_from_text.py ................................................ [ 65%]
 .........                                                                [ 65%]
-tests/test_hash_intrinsics.py .............                              [ 66%]
-tests/test_item_access.py .........s                                     [ 66%]
+tests/test_hash_intrinsics.py .............                              [ 65%]
+tests/test_item_access.py .........s                                     [ 65%]
 tests/test_landing_page.py ...............                               [ 66%]
 tests/test_language_features.py ........................................ [ 67%]
 ......                                                                   [ 67%]
 tests/test_list_0_10.py ................................................ [ 68%]
-........................                                                 [ 69%]
+........................                                                 [ 68%]
 tests/test_list_criteria.py .......................                      [ 69%]
 tests/test_llms_txt.py ....                                              [ 69%]
-tests/test_mcp_server.py ............................................... [ 71%]
-                                                                         [ 71%]
-tests/test_misc_builtins.py ............................................ [ 72%]
-......                                                                   [ 72%]
-tests/test_no_silent_handlers.py ....                                    [ 72%]
-tests/test_number_0_10.py ...............................                [ 73%]
-tests/test_numeric_from.py ............................................. [ 74%]
-................................................                         [ 75%]
+tests/test_mcp_server.py ............................................... [ 70%]
+                                                                         [ 70%]
+tests/test_misc_builtins.py ............................................ [ 71%]
+......                                                                   [ 71%]
+tests/test_no_silent_handlers.py ....                                    [ 71%]
+tests/test_number_0_10.py ...............................                [ 72%]
+tests/test_numeric_from.py ............................................. [ 73%]
+................................................                         [ 74%]
 tests/test_odata_pagination.py .............................             [ 75%]
-tests/test_odbc_options.py ..........                                    [ 76%]
-tests/test_operators.py ................................................ [ 77%]
-.....                                                                    [ 77%]
+tests/test_odbc_options.py ..........                                    [ 75%]
+tests/test_operators.py ................................................ [ 76%]
+.....                                                                    [ 76%]
+tests/test_query_scope.py ....................................           [ 77%]
 tests/test_readme_builtins.py .....                                      [ 77%]
 tests/test_realworld.py ....                                             [ 77%]
 tests/test_registry.py .........                                         [ 77%]
-tests/test_review_materialization.py .......                             [ 77%]
-tests/test_rules.py .                                                    [ 77%]
+tests/test_review_materialization.py .......                             [ 78%]
+tests/test_rules.py .                                                    [ 78%]
 tests/test_sort_criteria.py ............                                 [ 78%]
 tests/test_sources.py .....................ss..................          [ 79%]
 tests/test_sql_credentials.py ...................                        [ 79%]
@@ -161,7 +162,7 @@ tests/test_temporal_0_10.py ............................................ [ 87%]
 ...                                                                      [ 94%]
 tests/test_temporal_comparison.py ......................                 [ 94%]
 tests/test_text_0_10.py .....................                            [ 95%]
-tests/test_text_escapes.py ................................              [ 95%]
+tests/test_text_escapes.py ................................              [ 96%]
 tests/test_text_format.py ...............................                [ 96%]
 tests/test_type_expressions.py ..................                        [ 97%]
 tests/test_type_system.py .............................................  [ 98%]
@@ -171,7 +172,7 @@ tests/test_write_validation.py ssssss                                    [100%]
 
 =========================== short test summary info ============================
 SKIPPED [1] tests/test_adapters.py:383: could not import 'pyarrow': No module named 'pyarrow'
-SKIPPED [1] tests/test_cli.py:162: could not import 'openpyxl': No module named 'openpyxl'
+SKIPPED [1] tests/test_cli.py:163: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [2] tests/test_container_backup_safety.py:155: root ignores the permission bits, so the backup succeeds and nothing fails
 SKIPPED [1] tests/test_container_workflow.py:98: real .pbix sample not present (.samples is gitignored)
 SKIPPED [1] tests/test_container_workflow.py:106: real .pbix sample not present (.samples is gitignored)
@@ -219,5 +220,5 @@ SKIPPED [2] tests/test_sources.py:259: could not import 'openpyxl': No module na
 SKIPPED [4] tests/test_write_validation.py:44: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:120: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:138: could not import 'python_calamine': No module named 'python_calamine'
-================= 4284 passed, 54 skipped in 396.70s (0:06:36) =================
+================= 4326 passed, 54 skipped in 458.62s (0:07:38) =================
 FLOOR EXIT: 0
