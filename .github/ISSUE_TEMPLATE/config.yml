@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: What pqtools supports, and what it refuses on purpose
+    url: https://github.com/GopalGB/pqtools/blob/master/SUPPORT-MATRIX.md
+    about: Check here before reporting a refusal - `pq explain NAME` gives the reason for any function.
+  - name: Report a vulnerability
+    url: https://github.com/GopalGB/pqtools/security/advisories/new
+    about: Privately, not as a public issue.

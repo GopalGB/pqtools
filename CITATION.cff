@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: If you use pqtools in work you publish, please cite it.
+title: "pqtools: run, test, lint and format Power Query M without Power BI"
+type: software
+authors:
+  - family-names: Bagaswar
+    given-names: Gopal
+repository-code: https://github.com/GopalGB/pqtools
+url: https://pypi.org/project/pqtools/
+license: MIT
+version: 0.11.0
+keywords:
+  - power-query
+  - power-bi
+  - m-language
+  - mcp

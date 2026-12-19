@@ -1,0 +1,59 @@
+name: Bug report
+description: A query that fails, a wrong result, or a tool that misbehaves
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem does not go here - use Security > Report a vulnerability.
+        Never paste credentials, tokens or customer data.
+  - type: input
+    id: version
+    attributes:
+      label: pqtools version
+      description: From `pq --version` (0.11.0 on) or `pip show pqtools`.
+      placeholder: "0.11.0"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, Python and Node.js versions
+      placeholder: "Windows 11, Python 3.12, Node 22.11"
+    validations:
+      required: true
+  - type: textarea
+    id: query
+    attributes:
+      label: The smallest M that shows it
+      description: Inline data (`#table`, `Table.FromRecords`) beats a file we do not have.
+      render: powerquery
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: What you ran and what it printed
+      description: The command (or the MCP tool call) and the full output, error code included.
+      render: console
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What Power Query returns for the same query
+      description: If you ran it in Power BI or Excel, paste the result. This is the most useful line in the report.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of problem
+      options:
+        - A result that differs from Power Query's
+        - A refusal (M_EVAL_UNSUPPORTED) for something documented
+        - A crash or a Python traceback
+        - Lint / format / rename
+        - A .pbix / .xlsx / .pbip file
+        - The MCP server or an agent integration
+        - Something else
+    validations:
+      required: true
