@@ -24,7 +24,7 @@ import pqtools
 from pqtools.cli import main
 from pqtools.containers import (
     ContainerError,
-    TmdlQuery,
+    ModelQuery,
     pbip_queries,
     read_sections,
     tmdl_queries,
@@ -69,20 +69,20 @@ expression Database = "Contoso" meta [IsParameterQuery=true, Type="Text", IsPara
 
 def test_the_pages_own_example_yields_its_partition_and_both_parameters() -> None:
     assert tmdl_queries(OVERVIEW_EXAMPLE) == [
-        TmdlQuery(
+        ModelQuery(
             "partition",
             "Sales",
             "Sales-Partition",
             "let\n    Source = Sql.Database(Server, Database)\nin\n    Source",
         ),
-        TmdlQuery(
+        ModelQuery(
             "expression",
             None,
             "Server",
             '"localhost" meta [IsParameterQuery=true, Type="Text", '
             "IsParameterQueryRequired=true]",
         ),
-        TmdlQuery(
+        ModelQuery(
             "expression",
             None,
             "Database",
@@ -123,7 +123,7 @@ def test_a_multi_line_expression_ends_where_the_objects_properties_begin() -> No
         "\tannotation PBI_ResultType = Function\n"
     )
     (query,) = tmdl_queries(text)
-    assert query == TmdlQuery(
+    assert query == ModelQuery(
         "expression", None, "fnDouble", "(x as number) as number =>\n    x * 2"
     )
 
@@ -431,3 +431,256 @@ def test_the_mcp_server_lists_and_runs_a_projects_queries(project: Path) -> None
         bind={"Raw!Source": "raw.csv"},
     )
     assert reply["columns"] == ["k", "v", "scaled"] and reply["rows"] == 2
+
+
+# --------------------------------------------------------------------------
+# Which model a path means
+# --------------------------------------------------------------------------
+
+
+def _model(folder: Path, name: str, start: str) -> Path:
+    """One project in `folder`: a .pbip, its report, its model, a script tab."""
+    model = folder / f"{name}.SemanticModel"
+    (model / "definition" / "tables").mkdir(parents=True)
+    (model / "TMDLScripts").mkdir()
+    (folder / f"{name}.Report").mkdir()
+    (folder / f"{name}.pbip").write_text(
+        json.dumps(
+            {"version": "1.0", "artifacts": [{"report": {"path": f"{name}.Report"}}]}
+        ),
+        encoding="utf-8",
+    )
+    (folder / f"{name}.Report" / "definition.pbir").write_text(
+        json.dumps(
+            {
+                "version": "4.0",
+                "datasetReference": {"byPath": {"path": f"../{name}.SemanticModel"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (model / "definition" / "expressions.tmdl").write_text(
+        f'expression Start = "{start}" meta [IsParameterQuery=true, Type="Text"]\n',
+        encoding="utf-8",
+    )
+    (model / "definition" / "tables" / "Date.tmdl").write_text(
+        "table Date\n"
+        "\tpartition Date = m\n"
+        "\t\tmode: import\n"
+        "\t\tsource =\n"
+        "\t\t\tlet\n"
+        '\t\t\t    Source = #table({"d"}, {{Start}})\n'
+        "\t\t\tin\n"
+        "\t\t\t    Source\n",
+        encoding="utf-8",
+    )
+    # A TMDL view script tab: same syntax, not the model.
+    (model / "TMDLScripts" / "Script1.tmdl").write_text(
+        "createOrReplace\n\n\ttable Scratch\n\t\tpartition Scratch = m\n"
+        "\t\t\tsource = 1\n\nexpression Start = 0\n",
+        encoding="utf-8",
+    )
+    return folder / f"{name}.pbip"
+
+
+@pytest.fixture
+def two_projects(tmp_path: Path) -> tuple[Path, Path]:
+    # "You can save multiple reports and semantic models to the same folder."
+    return _model(tmp_path, "Sales", "sales"), _model(tmp_path, "Stocks", "stocks")
+
+
+def test_a_pbip_reads_the_model_its_report_points_at(
+    two_projects: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    sales, stocks = two_projects
+    # Both models have a `Date` table and a `Start` parameter. Read as one
+    # folder they are a project with duplicates; each .pbip is its own.
+    assert list(pbip_queries(sales)) == ["Start", "Date"]
+    code, out, _ = _run(capsys, "eval", str(stocks), "--member", "Date")
+    assert (code, json.loads(out)) == (0, [{"d": "stocks"}])
+    code, out, _ = _run(capsys, "eval", str(sales), "--member", "Date")
+    assert (code, json.loads(out)) == (0, [{"d": "sales"}])
+
+
+def test_a_folder_holding_two_projects_is_refused_by_name(
+    two_projects: tuple[Path, Path],
+) -> None:
+    folder = two_projects[0].parent
+    with pytest.raises(ContainerError) as refused:
+        pbip_queries(folder)
+    message = str(refused.value)
+    assert "two queries are named 'Start'" in message
+    assert "Sales.SemanticModel" in message and "Stocks.SemanticModel" in message
+
+
+def test_a_tmdl_view_script_is_not_part_of_the_model(
+    two_projects: tuple[Path, Path],
+) -> None:
+    # "TMDLScripts\\ folder: Contains a file for each TMDL view script tab".
+    # Its `expression Start = 0` would otherwise be a second `Start`.
+    model = two_projects[0].parent / "Sales.SemanticModel"
+    assert list(pbip_queries(model)) == ["Start", "Date"]
+
+
+def test_a_report_bound_to_a_workspace_model_has_no_model_to_read(
+    two_projects: tuple[Path, Path],
+) -> None:
+    sales = two_projects[0]
+    (sales.parent / "Sales.Report" / "definition.pbir").write_text(
+        json.dumps({"datasetReference": {"byConnection": {"connectionString": "x"}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ContainerError, match="byConnection"):
+        pbip_queries(sales)
+
+
+def test_a_pbip_that_names_no_report_reads_the_folder_it_is_in(
+    project: Path,
+) -> None:
+    # PIN. The fixture's .pbip is `{}`: nothing to follow, so the folder is
+    # read, as it was before pointers were followed.
+    assert list(pbip_queries(project)) == ["Rate", "fnDouble", "Raw", "Scaled Sales"]
+
+
+# --------------------------------------------------------------------------
+# One .tmdl file
+# --------------------------------------------------------------------------
+
+
+def test_one_table_file_lists_its_own_query_and_runs_it_in_its_model(
+    two_projects: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    table = two_projects[0].parent / "Sales.SemanticModel/definition/tables/Date.tmdl"
+    code, out, _ = _run(capsys, "list", str(table), "--json")
+    assert [item["name"] for item in json.loads(out)] == ["Date"]
+    # `Start` is in expressions.tmdl, beside it in the `definition` folder.
+    code, out, _ = _run(capsys, "eval", str(table))
+    assert (code, json.loads(out)) == (0, [{"d": "sales"}])
+    code, out, _ = _run(capsys, "show", str(table), "--member", "Date")
+    assert code == 0 and out.startswith("let\n")
+
+
+def test_checking_one_file_says_when_it_is_clean_and_knows_the_models_names(
+    two_projects: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    table = two_projects[0].parent / "Sales.SemanticModel/definition/tables/Date.tmdl"
+    code, out, _ = _run(capsys, "check", str(table))
+    # `Start` is another query, not an unresolved name; and a clean file
+    # prints a line, so "clean" cannot be mistaken for "nothing was read".
+    assert (code, out.strip()) == (0, f"{table}: OK")
+    table.write_text(
+        table.read_text(encoding="utf-8").replace("{{Start}}", "{{Strat}}"),
+        encoding="utf-8",
+    )
+    code, out, _ = _run(capsys, "check", str(table), "--json")
+    assert [item["message"] for item in json.loads(out)] == [
+        "unresolved unqualified reference: Strat"
+    ]
+
+
+def test_nothing_is_written_to_a_tmdl_file(
+    two_projects: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    table = two_projects[0].parent / "Sales.SemanticModel/definition/tables/Date.tmdl"
+    before = table.read_bytes()
+    code, _, err = _run(capsys, "format", str(table), "--write")
+    assert code == 2 and "M_CONTAINER_ERROR" in err
+    assert table.read_bytes() == before
+
+
+def test_the_mcp_server_takes_a_tmdl_file(two_projects: tuple[Path, Path]) -> None:
+    folder = two_projects[0].parent
+    server = Server(IOPolicy(file_roots=(str(folder),)))
+    reply = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "pq_eval",
+                "arguments": {
+                    "path": "Sales.SemanticModel/definition/tables/Date.tmdl"
+                },
+            },
+        }
+    )
+    assert reply is not None and not reply["result"]["isError"], reply
+    body = json.loads(reply["result"]["content"][0]["text"])
+    assert body["result"] == [{"d": "sales"}]
+
+
+# --------------------------------------------------------------------------
+# A project saved as TMSL (model.bim)
+# --------------------------------------------------------------------------
+
+# TMSL writes a multi-line expression as an array, one string per line.
+ORDERS_M = [
+    "let",
+    '    Source = #table({"id"}, {{1}, {2}}),',
+    "    Kept = Table.SelectRows(Source, each [id] >= Floor)",
+    "in",
+    "    Kept",
+]
+BIM = {
+    "name": "SemanticModel",
+    "compatibilityLevel": 1567,
+    "model": {
+        "culture": "en-US",
+        "tables": [
+            {
+                "name": "Orders",
+                "columns": [{"name": "id", "dataType": "int64"}],
+                "partitions": [
+                    {
+                        "name": "Orders-91c2",
+                        "mode": "import",
+                        "source": {
+                            "type": "m",
+                            "expression": ORDERS_M,
+                        },
+                    }
+                ],
+            },
+            {
+                "name": "Dates",
+                "partitions": [
+                    {
+                        "name": "Dates",
+                        "source": {
+                            "type": "calculated",
+                            "expression": "CALENDARAUTO()",
+                        },
+                    }
+                ],
+            },
+        ],
+        "expressions": [
+            {
+                "name": "Floor",
+                "kind": "m",
+                "expression": '2 meta [IsParameterQuery=true, Type="Number"]',
+            }
+        ],
+    },
+}
+
+
+def test_a_project_saved_as_tmsl_is_read_from_its_model_bim(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # "model.bim: This file is only available if the Power BI project is
+    # saved using the TMSL format." M sits where it does in TMDL: in a
+    # partition whose source type is M, and in a named expression.
+    model = tmp_path / "Shop.SemanticModel"
+    model.mkdir()
+    (model / "model.bim").write_text(json.dumps(BIM, indent=2), encoding="utf-8")
+    # The calculated partition is DAX and is not a query.
+    assert list(pbip_queries(model)) == ["Floor", "Orders"]
+    code, out, _ = _run(capsys, "eval", str(model), "--member", "Orders")
+    assert (code, json.loads(out)) == (0, [{"id": 2}])
+
+
+def test_a_model_bim_that_is_not_json_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "model.bim").write_text("{ not json", encoding="utf-8")
+    with pytest.raises(ContainerError, match="model.bim: not valid JSON"):
+        pbip_queries(tmp_path)

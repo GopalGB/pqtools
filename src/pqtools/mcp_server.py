@@ -125,8 +125,9 @@ _SOURCE = {
 }
 _PATH = {
     "type": "string",
-    "description": "Path to a .pq / .m / .pqm file, or a .pbix / .pbit / .xlsx "
-    "/ .pbip container. Relative paths resolve against the first allowed "
+    "description": "Path to a .pq / .m / .pqm file, a .pbix / .pbit / .xlsx "
+    "container, or a Power BI project: its .pbip, or one .tmdl file of its "
+    "model. Relative paths resolve against the first allowed "
     "root. Pass this OR `source`, not both.",
 }
 _MEMBER = {

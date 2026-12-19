@@ -49,6 +49,30 @@ with `member` set to a listed name. A query may use the file's other queries
 data into one of those, name its step as `"Staging!Source"` in `bind`; to
 change a parameter, set it by name in `params`.
 
+## Power BI projects (.pbip)
+
+A project keeps its model as text files, so the M can be read, run and
+edited where it is - nothing is uploaded and Power BI need not be open.
+
+- **Where the M is.** `<Name>.SemanticModel/definition/tables/<Table>.tmdl`
+  holds each loaded query as `partition ... = m` with a `source =` property.
+  `definition/expressions.tmdl` holds parameters, functions and queries that
+  are not loaded, each as `expression <Name> = ...`. An older project keeps
+  all of it in one `model.bim` instead.
+- **A query's name** is its table's name, or its expression's name. That is
+  the name another query uses for it, and the `member` to pass.
+- **What to pass as `path`:** the `.pbip`, the model folder, or one `.tmdl`
+  file. `pq_list_queries` on the `.pbip` shows every query; `pq_eval` with
+  `member` runs one, with the rest of the model in scope; `pq_check` on the
+  `.tmdl` you just edited lints that file and knows the model's other names.
+- **Editing M inside a `.tmdl`.** Keep every line of the expression indented
+  deeper than its `source =` line, with tabs as the file uses them: the
+  expression ends at the first line indented less. Leave `lineageTag`,
+  `annotation` and the other lines alone unless asked. pqtools never writes
+  to a project - you edit the text file, then check it.
+- A `.pbip` whose report uses a model in a Fabric workspace has no M on disk;
+  pqtools says so rather than read some other model in the folder.
+
 ## M that models often get wrong
 
 - **A query is `let` steps, then `in`.** Steps are separated by commas, the

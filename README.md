@@ -1101,7 +1101,19 @@ unresolved reference. Nothing is written to a `.pbip`.
 ```bash
 pq list Sales.pbip
 pq eval Sales.pbip --member Orders --bind 'Staging!Source=orders.csv'
+pq check Sales.SemanticModel/definition/tables/Orders.tmdl
 ```
+
+What a path means:
+
+| Path | What is read |
+|---|---|
+| `Sales.pbip` | The one semantic model its report points at (`definition.pbir`, `datasetReference.byPath`) - not everything in the folder, which may hold several projects. A report bound to a workspace model (`byConnection`) has no model on disk and is refused by name. |
+| a model folder (`Sales.SemanticModel`) | That model: its `definition/` TMDL files, or its `model.bim` if the project was saved as TMSL. |
+| one `.tmdl` file | The queries written in that file. `eval` and `check` still see the rest of the model, so a table can use a parameter kept in `expressions.tmdl`. |
+
+The `TMDLScripts` folder holds script tabs a person saved, not the model, and
+is not read.
 
 ```bash
 pq check report.pbix

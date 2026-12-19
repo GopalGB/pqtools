@@ -31,6 +31,8 @@ import binascii
 import codecs
 import difflib
 import io
+import json
+import os
 import re
 import struct
 import zipfile
@@ -53,7 +55,10 @@ _CONTAINER_SUFFIXES = (".xlsx", ".pbix", ".pbit")
 # because a real workbook's sheet XML can be large; `zipfile` stops reading
 # a member at its declared size, so checking that size is enough.
 _MAX_MEMBER_BYTES = 256 * 1024 * 1024
-PROJECT_SUFFIXES = frozenset({*_CONTAINER_SUFFIXES, ".pbip"})
+# What a Power BI project is made of, as far as M goes: the `.pbip` that
+# points at it, and each `.tmdl` file of its model.
+_PROJECT_SUFFIXES = (".pbip", ".tmdl")
+PROJECT_SUFFIXES = frozenset({*_CONTAINER_SUFFIXES, *_PROJECT_SUFFIXES})
 
 
 def is_container(path: Path) -> bool:
@@ -62,6 +67,11 @@ def is_container(path: Path) -> bool:
     A `.pbip` project is a directory, hence the `is_dir()` arm.
     """
     return path.suffix.lower() in PROJECT_SUFFIXES or path.is_dir()
+
+
+def is_project(path: Path) -> bool:
+    """True for a Power BI project: its `.pbip`, its folder, or one `.tmdl`."""
+    return path.suffix.lower() in _PROJECT_SUFFIXES or path.is_dir()
 
 
 def member_expression(member_text: str) -> str:
@@ -369,19 +379,19 @@ def read_sections(path: Path) -> list[QuerySection]:
                 kind=suffix[1:],
             )
         ]
-    if suffix == ".pbip" or path.is_dir():
+    if is_project(path):
         return _read_pbip(path)
     raise ContainerError(f"{path.name}: unsupported container suffix {suffix!r}")
 
 
 def _read_pbip(path: Path) -> list[QuerySection]:
-    root = path if path.is_dir() else path.parent
+    root = _project_root(path)
     sections: list[QuerySection] = []
     for relative, file, text in _pbip_files(root):
         if file.suffix.lower() == ".pq":
             sections.append(QuerySection(relative, text, str(file), "pbip"))
             continue
-        found = tmdl_queries(text)
+        found = _file_queries(file, text)
         for query in found:
             # One query in the file: the file is its address, as it always
             # was. Several: each needs its own, so the name is appended.
@@ -390,23 +400,176 @@ def _read_pbip(path: Path) -> list[QuerySection]:
     return sections
 
 
+def _project_root(path: Path) -> Path:
+    """The folder `path` stands for - or `path` itself, for one `.tmdl` file.
+
+    A `.pbip` is a pointer, not a folder: "The PBIP file contains a pointer
+    to a report folder", and that report's `definition.pbir` "holds the
+    reference to the semantic model" as `datasetReference.byPath.path`, "a
+    relative path to the target semantic model folder"
+    (learn.microsoft.com/en-us/power-bi/developer/projects/projects-overview
+    and .../projects-report). "You can save multiple reports and semantic
+    models to the same folder", so the folder the `.pbip` sits in is not the
+    project: read whole, two models that each have a `Date` table are one
+    project with a duplicate.
+
+    Where the pointer cannot be followed - a `.pbip` that names no report,
+    a report with no `definition.pbir` - the folder is what is left to read,
+    which is what this did before it followed pointers at all.
+    """
+    if path.is_dir() or path.suffix.lower() == ".tmdl":
+        return path
+    return _pbip_model(path) or path.parent
+
+
+def _model_root(path: Path) -> Path:
+    """What one query of `path` may name: the model it belongs to.
+
+    For a single `.tmdl` file that is the `definition` folder above it -
+    "This folder contains a Tabular Model Definition Language (TMDL)
+    Database object definition of the project model" (projects-dataset) -
+    and the file alone when there is none.
+    """
+    if path.is_file() and path.suffix.lower() == ".tmdl":
+        for parent in path.parents:
+            if parent.name.lower() == "definition":
+                return parent
+        return path
+    return _project_root(path)
+
+
+def _json_object(path: Path) -> dict[str, Any] | None:
+    """`path` as a JSON object, or None if it is not one that can be read."""
+    try:
+        data = json.loads(core._snapshot(path).data.decode("utf-8-sig"))
+    except (OSError, MQueryError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _pbip_model(pbip: Path) -> Path | None:
+    """The semantic model folder a `.pbip` leads to, if it leads to one.
+
+    The key names (`artifacts`, `report`, `path`) are those of the pbip
+    schema document the overview page links to; anything shaped otherwise
+    is not followed.
+    """
+    project = _json_object(pbip) or {}
+    artifacts = project.get("artifacts")
+    for artifact in artifacts if isinstance(artifacts, list) else []:
+        report = artifact.get("report") if isinstance(artifact, dict) else None
+        target = report.get("path") if isinstance(report, dict) else None
+        if not isinstance(target, str):
+            continue
+        report_folder = pbip.parent / target
+        definition = _json_object(report_folder / "definition.pbir") or {}
+        reference = definition.get("datasetReference")
+        if not isinstance(reference, dict):
+            continue
+        by_path = reference.get("byPath")
+        if isinstance(by_path, dict) and isinstance(by_path.get("path"), str):
+            model = Path(os.path.normpath(report_folder / by_path["path"]))
+            if model.is_dir():
+                return model
+        elif "byConnection" in reference:
+            # "Specifies the connection to a semantic model in a Fabric
+            # workspace" - there is no model on disk to read, and reading
+            # whatever else is in the folder would answer for the wrong one.
+            raise ContainerError(
+                f"{pbip.name}: its report uses a semantic model in a Fabric "
+                "workspace (datasetReference.byConnection in "
+                f"{target}/definition.pbir), so no model is stored in this project"
+            )
+    return None
+
+
 def _pbip_files(root: Path) -> list[tuple[str, Path, str]]:
-    """Every readable ``.pq`` and ``.tmdl`` under `root`: (relative, path, text)."""
+    """Every readable query file under `root`: (relative, path, text).
+
+    `.pq` files, `.tmdl` files and `model.bim`. Not the `TMDLScripts`
+    folder: it "contains a file for each TMDL view script tab" - scripts a
+    person saved, not the model (projects-dataset).
+    """
     files: list[tuple[str, Path, str]] = []
-    for file in sorted(root.rglob("*")):
-        if file.suffix.lower() not in (".pq", ".tmdl"):
+    for file in [root] if root.is_file() else sorted(root.rglob("*")):
+        if file.suffix.lower() not in (".pq", ".tmdl") and not _is_bim(file):
+            continue
+        try:
+            relative = str(file.relative_to(root)) if file != root else file.name
+        except ValueError:
+            relative = str(file)
+        if "tmdlscripts" in [part.lower() for part in Path(relative).parts[:-1]]:
             continue
         try:
             snapshot = core._snapshot(file)
-            text = snapshot.data.decode("utf-8", "strict")
+            text = snapshot.data.decode("utf-8-sig", "strict")
         except (OSError, MQueryError, UnicodeDecodeError):
             continue
-        try:
-            relative = str(file.relative_to(root))
-        except ValueError:
-            relative = str(file)
         files.append((relative, file, text))
     return files
+
+
+def _is_bim(file: Path) -> bool:
+    return file.name.lower() == "model.bim"
+
+
+def _file_queries(file: Path, text: str) -> list[ModelQuery]:
+    return bim_queries(text, file.name) if _is_bim(file) else tmdl_queries(text)
+
+
+def _tmsl_text(value: Any) -> str | None:
+    """A TMSL expression, which is "string" or "array of string" - one per line."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(line, str) for line in value):
+        return "\n".join(value)
+    return None
+
+
+def bim_queries(text: str, name: str = "model.bim") -> list[ModelQuery]:
+    """Every M expression in a `model.bim`, the TMSL form of a project's model.
+
+    "This file is only available if the Power BI project is saved using the
+    TMSL format" (projects-dataset); TMSL is the Tabular Object Model as
+    JSON. The two places M lives are the same two as in TMDL, named in the
+    object model: a partition whose source type is M - PartitionSourceType
+    "M: The partition uses an M expression to retrieve the data", held in
+    MPartitionSource.Expression - and a NamedExpression whose kind is M,
+    "The expression is based on the M dialect". TMSL spells enum values in
+    lower case and an expression as a string or an array of strings
+    (analysis-services/tmsl/partitions-object-tmsl). Anything shaped
+    otherwise is not a query and is passed over.
+    """
+    try:
+        database = json.loads(text)
+    except ValueError as error:
+        raise ContainerError(f"{name}: not valid JSON ({error})") from error
+    model = database.get("model") if isinstance(database, dict) else None
+    if not isinstance(model, dict):
+        return []
+    found: list[ModelQuery] = []
+    for table in _dicts(model.get("tables")):
+        for partition in _dicts(table.get("partitions")):
+            source = partition.get("source")
+            if not isinstance(source, dict) or source.get("type") != "m":
+                continue
+            expression = _tmsl_text(source.get("expression"))
+            owner, own = table.get("name"), partition.get("name")
+            if expression is None or not isinstance(owner, str):
+                continue
+            if isinstance(own, str):
+                found.append(ModelQuery("partition", owner, own, expression))
+    for item in _dicts(model.get("expressions")):
+        expression = _tmsl_text(item.get("expression"))
+        if item.get("kind") == "m" and isinstance(item.get("name"), str):
+            if expression is not None:
+                found.append(ModelQuery("expression", None, item["name"], expression))
+    return found
+
+
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    items = value if isinstance(value, list) else []
+    return [item for item in items if isinstance(item, dict)]
 
 
 # --------------------------------------------------------------------------
@@ -429,8 +592,8 @@ _FENCE = "```"
 
 
 @dataclass(frozen=True)
-class TmdlQuery:
-    """One M expression found in a TMDL document."""
+class ModelQuery:
+    """One M expression found in a project's model (TMDL or model.bim)."""
 
     kind: str  # "partition" or "expression"
     table: str | None  # the table a partition belongs to
@@ -527,7 +690,7 @@ def _strip_indent(line: str, width: int) -> str:
     return line[min(width, _indent(line)) :]
 
 
-def tmdl_queries(text: str) -> list[TmdlQuery]:
+def tmdl_queries(text: str) -> list[ModelQuery]:
     """Every M expression in one TMDL document, in the order written.
 
     Structure is by indentation - "TMDL uses strict whitespace indentation
@@ -541,7 +704,7 @@ def tmdl_queries(text: str) -> list[TmdlQuery]:
     lines = text.splitlines()
     depths = [_indent(line) for line in lines if line.strip() and _indent(line)]
     unit = min(depths) if depths else 1
-    found: list[TmdlQuery] = []
+    found: list[ModelQuery] = []
     table: str | None = None
     at = 0
     while at < len(lines):
@@ -570,7 +733,7 @@ def tmdl_queries(text: str) -> list[TmdlQuery]:
                 # An object's own expression sits two levels in: one for its
                 # properties, one more for "one level deeper".
                 source, at = _tmdl_expression(lines, at, tail.lstrip()[1:], 2 * unit)
-                found.append(TmdlQuery("expression", None, name, source))
+                found.append(ModelQuery("expression", None, name, source))
                 continue
         elif depth == unit and keyword == "partition" and table is not None:
             name, tail = _tmdl_name(rest)
@@ -588,7 +751,7 @@ def _tmdl_partition(
     unit: int,
     table: str,
     name: str,
-    found: list[TmdlQuery],
+    found: list[ModelQuery],
 ) -> int:
     """Read the `source` of the M partition declared on line `at`."""
     at += 1
@@ -600,7 +763,7 @@ def _tmdl_partition(
         key, equals, value = stripped.partition("=")
         if _indent(line) == depth + unit and equals and key.strip() == "source":
             source, at = _tmdl_expression(lines, at, value, depth + 2 * unit)
-            found.append(TmdlQuery("partition", table, name, source))
+            found.append(ModelQuery("partition", table, name, source))
             continue
         at += 1
     return at
@@ -611,8 +774,8 @@ def _m_identifier(name: str) -> str:
     return '#"' + name.replace("#(", "#(#)(").replace('"', '""') + '"'
 
 
-def pbip_queries(path: Path) -> dict[str, str]:
-    """The queries of a Power BI project, by the name Power Query has for each.
+def _named_queries(path: Path) -> list[tuple[str, str, Path]]:
+    """(name, source, file) for every query of the model `path` belongs to.
 
     A named `expression` keeps its name. A table's M partition is the query
     Power BI Desktop shows under the TABLE's name - that is the name other
@@ -623,56 +786,70 @@ def pbip_queries(path: Path) -> dict[str, str]:
     Two queries that would get the same name are refused rather than one
     silently standing for both.
     """
-    root = path if path.is_dir() else path.parent
-    partitions: dict[str, list[TmdlQuery]] = {}
-    named: list[tuple[str, str, str]] = []
-    for relative, file, text in _pbip_files(root):
-        if file.suffix.lower() != ".tmdl":
+    root = _model_root(path)
+    expressions: list[tuple[str, str, Path]] = []
+    partitions: dict[str, list[tuple[ModelQuery, Path]]] = {}
+    for _, file, text in _pbip_files(root):
+        if file.suffix.lower() == ".pq":
             continue
-        for query in tmdl_queries(text):
+        for query in _file_queries(file, text):
             if query.table is None:
-                named.append((query.name, query.source, relative))
+                expressions.append((query.name, query.source, file))
             else:
-                partitions.setdefault(query.table, []).append(query)
-    queries: dict[str, str] = {}
-    origin: dict[str, str] = {}
-
-    def add(name: str, source: str, where: str) -> None:
-        if name in queries:
-            raise ContainerError(
-                f"{path.name}: two queries are named {name!r} "
-                f"({origin[name]} and {where})"
-            )
-        queries[name], origin[name] = source, where
-
-    for name, source, where in named:
-        add(name, source, where)
+                partitions.setdefault(query.table, []).append((query, file))
+    named = list(expressions)
     for table, found in partitions.items():
-        for query in found:
+        for query, file in found:
             label = table if len(found) == 1 else query.name
-            add(label, query.source, f"table {table}")
-    return queries
+            named.append((label, query.source, file))
+    seen: dict[str, Path] = {}
+    for name, _, file in named:
+        if name in seen:
+            first, second = (_relative(found, root) for found in (seen[name], file))
+            raise ContainerError(
+                f"{path}: two queries are named {name!r} ({first} and {second}). "
+                "If this folder holds more than one project, give the .pbip "
+                "or the model folder of the one you mean"
+            )
+        seen[name] = file
+    return named
 
 
-def named_sections(path: Path) -> list[QuerySection]:
+def _relative(file: Path, root: Path) -> str:
+    return str(file.relative_to(root)) if file.is_relative_to(root) else str(file)
+
+
+def pbip_queries(path: Path) -> dict[str, str]:
+    """The queries of the model `path` belongs to, by name; see `_named_queries`."""
+    return {name: source for name, source, _ in _named_queries(path)}
+
+
+def named_sections(path: Path, whole_model: bool = False) -> list[QuerySection]:
     """`read_sections`, for the verbs that work by query name.
 
-    The same list for a .pbix or an .xlsx. For a .pbip the TMDL queries come
-    back as ONE section document, each a `shared` member under the name
-    `pbip_queries` gives it - so `list`, `show` and `--member` treat a
+    The same list for a .pbix or an .xlsx. For a project the model's queries
+    come back as ONE section document, each a `shared` member under the name
+    `_named_queries` gives it - so `list`, `show` and `--member` treat a
     project exactly as they treat the Section1.m inside a .pbix, and one
     query can use another.
+
+    A single `.tmdl` file names the queries written in that file. Running
+    one of them needs the rest of the model in scope, which is what
+    `whole_model` asks for.
     """
-    suffix = path.suffix.lower()
-    if suffix in _CONTAINER_SUFFIXES or not (suffix == ".pbip" or path.is_dir()):
+    if not is_project(path):
         return read_sections(path)
-    root = path if path.is_dir() else path.parent
+    one_file = path.is_file() and path.suffix.lower() == ".tmdl"
     loose = [
         QuerySection(relative, text, str(file), "pbip")
-        for relative, file, text in _pbip_files(root)
+        for relative, file, text in _pbip_files(_project_root(path))
         if file.suffix.lower() == ".pq"
     ]
-    queries = pbip_queries(path)
+    queries = {
+        name: source
+        for name, source, file in _named_queries(path)
+        if whole_model or not one_file or file == path
+    }
     if not queries:
         return loose
     # The `;` on a line of its own: an expression may end in a `//` comment.
@@ -681,7 +858,8 @@ def named_sections(path: Path) -> list[QuerySection]:
         for name, source in queries.items()
     )
     document = "section Section1;\n\n" + members
-    return [QuerySection("definition", document, str(path), "pbip"), *loose]
+    label = path.name if one_file else "definition"
+    return [QuerySection(label, document, str(path), "pbip"), *loose]
 
 
 @dataclass(frozen=True, init=False)

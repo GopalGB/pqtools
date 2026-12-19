@@ -15,6 +15,8 @@ what the query does:
   Bind an ordinary CSV, header row and all.
 - For a `.pbix`/`.xlsx`/`.pbip`: `pq_list_queries`, then `pq_show_query` or `pq_eval`
   with `member`. A query may use the file's other queries.
+- In a Power BI project the M is in `.tmdl` text files. After editing one,
+  `pq_check` that file.
 - Unsure whether a function exists or is supported: `pq_explain`.
 
 pqtools does not approximate. An unsupported construct is a typed error that

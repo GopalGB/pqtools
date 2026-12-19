@@ -177,10 +177,19 @@ def _eval_source(file: Path, member: str | None) -> str:
 def _eval_target(file: Path, member: str | None) -> tuple[str, Mapping[str, str]]:
     """The source `eval` runs, and the other queries it may name."""
     if _is_container(file):
+        if member is None and file.suffix.lower() == ".tmdl":
+            # A table's own file holds one query: that is the one meant.
+            own = [
+                name
+                for section in containers.named_sections(file)
+                for name in containers.split_shared(section.source, section.container)
+            ]
+            if len(own) == 1:
+                member = own[0]
         if member is not None:
             split = [
                 containers.split_shared(section.source, section.container)
-                for section in containers.named_sections(file)
+                for section in containers.named_sections(file, whole_model=True)
             ]
             for members in split:
                 if member in members:
@@ -826,7 +835,7 @@ def _project_names(path: Path) -> frozenset[str]:
     "unresolved reference". A .pbix needs none of this - its queries are one
     document.
     """
-    if path.suffix.lower() == ".pbip" or path.is_dir():
+    if containers.is_project(path):
         return frozenset(containers.pbip_queries(path))
     return frozenset()
 
@@ -1699,6 +1708,12 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     for line in render_diagnostics(diagnostics):
                         print(line)
+                    if not diagnostics:
+                        # The same rule as for a plain file below: a clean
+                        # result has to say so. An agent that lints the
+                        # `.tmdl` it just edited and gets nothing back
+                        # cannot tell "clean" from "found no M in it".
+                        print(_clean_check_line(args.file))
                 return 2 if any(item.severity == "error" for item in diagnostics) else 0
             if args.command == "parse":
                 _print(

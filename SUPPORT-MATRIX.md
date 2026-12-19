@@ -310,9 +310,19 @@ each table's `partition ... = m` and in each top-level `expression`, in the
 three forms Microsoft's TMDL overview gives (on the `=` line, indented on the
 lines after it, or between backticks). A table with one M partition is listed
 under the table's name; a table with several lists each partition under its
-own; two queries that would share a name are refused. Not read: calculated
-and entity partitions (they hold DAX, or nothing), and a `.tmdl` file that is
-not valid UTF-8 or cannot be opened, which is passed over.
+own; two queries that would share a name are refused. A `.pbip` is followed
+to the one model its report's `definition.pbir` points at (`byPath`); a
+report bound to a workspace model (`byConnection`) is refused, having no
+model on disk. One `.tmdl` file is a valid path: its own queries, with the
+model around it in scope. A project saved as TMSL is read from `model.bim` -
+partitions whose source `type` is `m`, expressions whose `kind` is `m` - on
+the strength of the Tabular Object Model reference (`PartitionSourceType.M`,
+`ExpressionKind.M`): the TMSL partitions page on Microsoft Learn shows only
+`query` and `calculated` sources. Not read: calculated and
+entity partitions (they hold DAX, or nothing), the `TMDLScripts` folder, and
+a file that is not valid UTF-8 or cannot be opened, which is passed over.
+**Not yet run on a project saved by Power BI Desktop**: the reader is tested
+on Microsoft's documented examples and on files built to them.
 Writing to a `.pbip` raises `SafeWriteError`. TMDL round-trip fidelity - preserving everything the
 format carries that this package does not model - is a separate piece of work,
 and a partial write to a project file is a corrupted project.

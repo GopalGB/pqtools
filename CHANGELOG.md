@@ -49,7 +49,13 @@ which was tagged but never published, plus:
   partition written the documented way, never read `expression` objects,
   and skipped any file holding two partitions without saying so.
   `pq check` on a project no longer reports another query's name as an
-  unresolved reference (`check(..., known=)` from Python).
+  unresolved reference (`check(..., known=)` from Python). A `.pbip` is
+  followed to the model its report points at, so a folder holding several
+  projects is no longer read as one; a single `.tmdl` file is a valid path
+  for every read verb; a project saved as TMSL is read from its `model.bim`;
+  and the `TMDLScripts` folder is left out.
+- `pq check` on a container or project with nothing to report prints
+  `FILE: OK`, as it does for a plain file. It printed nothing.
 - A whole query written `value meta [...]` - every Power BI parameter - runs
   for its value. `meta` is still refused elsewhere, and once such a record
   has been dropped `Value.Metadata` refuses instead of answering "none".
