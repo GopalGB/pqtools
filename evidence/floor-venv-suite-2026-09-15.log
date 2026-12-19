@@ -18,31 +18,31 @@
 #   extras absent           : pandas, pyarrow, openpyxl, python_calamine all absent (find_spec -> None)
 #   skips: 49 SKIPPED lines accounting for 54, summary says 54
 #
-#   tree digest             : 5500ce9fa24a7d4b6a2563a3f4930d2edd1f6507a3282d41d2b4c92640a1db61
+#   tree digest             : b212b6bb96eb437ec6eedf37fa297cedd545bdc9e3b8098e3c1cf3b95d495baa
 #     scripts/floor_digest.sh - the single definition, read by this
 #     script and by release_gate.sh step 9 so the gate cannot certify
 #     a different scope than this header names.
 #     over 135 TRACKED files. Untracked files are refused rather
 #     than hashed: including them produced a digest no clone, CI run or
 #     review worktree could reproduce. Re-measured after the run:
-#     5500ce9fa24a7d4b6a2563a3f4930d2edd1f6507a3282d41d2b4c92640a1db61
+#     b212b6bb96eb437ec6eedf37fa297cedd545bdc9e3b8098e3c1cf3b95d495baa
 #
-#   git tree sha (at start) : f51564267a39d8c361a73c28ced3b9b9e6bb5429
-#   git tree sha (at end)   : f51564267a39d8c361a73c28ced3b9b9e6bb5429
-#   pushed tip              : f8363a1
+#   git tree sha (at start) : 9596e1766dd5e878e1f52c262c0067909adb8b08
+#   git tree sha (at end)   : 9596e1766dd5e878e1f52c262c0067909adb8b08
+#   pushed tip              : c203b86
 #   uncommitted (at start)  : 0 file(s)
 #   uncommitted (at end)    : 0 file(s)
-#   started                 : 2026-12-19T02:14:49Z
-#   finished                : 2026-12-19T02:22:38Z
-#   collected (floor)       : 4474 tests collected in 2.19s
-#   collected (dev)         : 4474 tests collected in 2.18s
+#   started                 : 2026-12-19T02:29:48Z
+#   finished                : 2026-12-19T02:37:42Z
+#   collected (floor)       : 4475 tests collected in 2.22s
+#   collected (dev)         : 4475 tests collected in 2.21s
 #
 ============================= test session starts ==============================
 platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
 rootdir: /home/user/pqtools
 configfile: pyproject.toml
 testpaths: tests
-collected 4474 items
+collected 4475 items
 
 tests/test_adapters.py ..............s.....                              [  0%]
 tests/test_binary_format.py ............................................ [  1%]
@@ -86,7 +86,7 @@ tests/test_doc_examples.py ............................................. [ 20%]
 ........................................................................ [ 30%]
 ........................................................................ [ 31%]
 ........................................................................ [ 33%]
-........................................................................ [ 35%]
+........................................................................ [ 34%]
 ........................................................................ [ 36%]
 ........................................................................ [ 38%]
 ........................................................................ [ 39%]
@@ -137,7 +137,7 @@ tests/test_odata_pagination.py .............................             [ 75%]
 tests/test_odbc_options.py ..........                                    [ 75%]
 tests/test_operators.py ................................................ [ 76%]
 .....                                                                    [ 76%]
-tests/test_pbip_queries.py ................................              [ 77%]
+tests/test_pbip_queries.py .................................             [ 77%]
 tests/test_query_scope.py ....................................           [ 77%]
 tests/test_readme_builtins.py .....                                      [ 78%]
 tests/test_realworld.py ....                                             [ 78%]
@@ -223,5 +223,5 @@ SKIPPED [2] tests/test_sources.py:259: could not import 'openpyxl': No module na
 SKIPPED [4] tests/test_write_validation.py:44: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:120: could not import 'openpyxl': No module named 'openpyxl'
 SKIPPED [1] tests/test_write_validation.py:138: could not import 'python_calamine': No module named 'python_calamine'
-================= 4420 passed, 54 skipped in 468.29s (0:07:48) =================
+================= 4421 passed, 54 skipped in 473.03s (0:07:53) =================
 FLOOR EXIT: 0
