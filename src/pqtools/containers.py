@@ -438,6 +438,16 @@ def _model_root(path: Path) -> Path:
     return _project_root(path)
 
 
+def _anchored(path: Path) -> Path:
+    """`path` from the filesystem root, without resolving links.
+
+    `tables/Orders.tmdl`, typed from inside the `definition` folder, has no
+    parent called `definition` to find until the working directory is put
+    in front of it.
+    """
+    return path if path.is_absolute() else Path.cwd() / path
+
+
 def _json_object(path: Path) -> dict[str, Any] | None:
     """`path` as a JSON object, or None if it is not one that can be read."""
     try:
@@ -786,6 +796,7 @@ def _named_queries(path: Path) -> list[tuple[str, str, Path]]:
     Two queries that would get the same name are refused rather than one
     silently standing for both.
     """
+    path = _anchored(path)
     root = _model_root(path)
     expressions: list[tuple[str, str, Path]] = []
     partitions: dict[str, list[tuple[ModelQuery, Path]]] = {}
@@ -839,6 +850,7 @@ def named_sections(path: Path, whole_model: bool = False) -> list[QuerySection]:
     """
     if not is_project(path):
         return read_sections(path)
+    shown, path = path, _anchored(path)
     one_file = path.is_file() and path.suffix.lower() == ".tmdl"
     loose = [
         QuerySection(relative, text, str(file), "pbip")
@@ -859,7 +871,7 @@ def named_sections(path: Path, whole_model: bool = False) -> list[QuerySection]:
     )
     document = "section Section1;\n\n" + members
     label = path.name if one_file else "definition"
-    return [QuerySection(label, document, str(path), "pbip"), *loose]
+    return [QuerySection(label, document, str(shown), "pbip"), *loose]
 
 
 @dataclass(frozen=True, init=False)

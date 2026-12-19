@@ -578,6 +578,23 @@ def test_checking_one_file_says_when_it_is_clean_and_knows_the_models_names(
     ]
 
 
+def test_a_relative_path_typed_inside_the_model_still_finds_the_model(
+    two_projects: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `tables/Date.tmdl` has no parent named `definition` until the working
+    # directory is taken into account; without it `Start` was out of scope.
+    monkeypatch.chdir(two_projects[0].parent / "Sales.SemanticModel" / "definition")
+    relative = str(Path("tables") / "Date.tmdl")
+    code, out, _ = _run(capsys, "eval", relative)
+    assert (code, json.loads(out)) == (0, [{"d": "sales"}])
+    code, out, _ = _run(capsys, "check", relative)
+    assert (code, out.strip()) == (0, f"{relative}: OK")
+    code, out, _ = _run(capsys, "list", relative, "--json")
+    assert [item["name"] for item in json.loads(out)] == ["Date"]
+
+
 def test_nothing_is_written_to_a_tmdl_file(
     two_projects: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
