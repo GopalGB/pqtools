@@ -4,12 +4,59 @@ All notable changes to pqtools. Versions follow [semver](https://semver.org);
 while the major version is 0, a minor release may change behaviour, and says so
 here.
 
-## 0.11.0 - 2026-12-10
+## 0.11.0 - 2026-12-18
 
 The first release since 0.8.0 to reach PyPI. It contains all of 0.10.0 below,
 which was tagged but never published, plus:
 
+### Changed
+
+- **`--bind` on a `Csv.Document` step reads the file the way that step does.**
+  `pq eval query.pq --bind Source=data.csv`, where `Source` is
+  `Csv.Document(File.Contents(...), [...])` - the step Power BI writes for
+  every CSV - used to hand the query rows already keyed by the CSV's header
+  line. The next step Power BI writes, `Table.PromoteHeaders`, then promoted
+  the first *data* row: the real header was gone, a row was missing, and
+  unless a later step named a column nothing failed. Now the step keeps its
+  own call and reads the bound file in place of its source, so its delimiter,
+  encoding and quoting apply and the header line is still a row to promote.
+  **Bind an ordinary CSV.** A file written for the old behaviour, with a
+  `Column1,Column2,...` line above the real header, must lose that line. A
+  step that is not a `Csv.Document` call is replaced whole, as before. The
+  same applies to `bind` in the MCP server.
+- `pq eval` prints `#infinity`, `-#infinity` and `#nan` as those texts. It
+  printed `Infinity`, `-Infinity` and `NaN`, which are not JSON: the output of
+  a query containing `8 / 0` failed in `jq` and in any strict parser.
+- A result that is a function or a type says so in M's terms. The message
+  used to end with a Python `repr`.
+
 ### Added
+
+- **A query can use the other queries in its file.** `pq eval report.pbix
+  --member Final` now resolves the parameters, functions and staging queries
+  `Final` names, as the M specification's section chapter says members may.
+  Each is parsed and evaluated only if used; a cycle is reported as one. A
+  bare `--bind`/`--set-param` name is a step of the query being run or a
+  whole other query, and `Query!Step` is a step of another query. Before
+  this, any query that named another failed with "unknown identifier". Also
+  in `pq_eval` (`member`) and `pqtools.open(FILE).eval(NAME)`.
+- A whole query written `value meta [...]` - every Power BI parameter - runs
+  for its value. `meta` is still refused elsewhere, and once such a record
+  has been dropped `Value.Metadata` refuses instead of answering "none".
+- **Evaluation errors say where.** `error M_EVAL_ERROR: field not found:
+  Amount (step: Filtered, query: Staging)`; with `--json`, and from the MCP
+  server, `"step"` and `"query"` fields. The message itself is unchanged, so
+  M's own `try` sees what it always saw.
+- `evaluate(..., members=, name=)` and `pqtools.evaluate.BoundFile` for the
+  two features above from Python.
+- `pq_eval` adds a `note` to a reply with no rows: its columns are not known.
+  SUPPORT-MATRIX.md gains a "Known divergences" section stating that, and
+  what cross-query evaluation does not cover.
+- Manifests for more agent clients: `gemini-extension.json` and `GEMINI.md`
+  (Gemini CLI: `gemini extensions install https://github.com/GopalGB/pqtools`),
+  a root `skills/` copy of the `power-query` skill for clients that read
+  skills from there, `glama.json`, and `llms-install.md`.
+- Issue and pull-request templates, a code of conduct and `CITATION.cff`.
 
 - **`pqtools-mcp`: an MCP server for AI agents.** Claude, Copilot, Cursor,
   Codex and any other Model Context Protocol client can now run, lint, format
@@ -41,6 +88,9 @@ which was tagged but never published, plus:
 
 ### Fixed
 
+- `python -m mypy src` failed under mypy 2.5 on two lines of `List.Average`
+  (one variable name used for a `Decimal` and an `int`). CI installs the
+  newest mypy, so the release job would have stopped there.
 - **A leading byte-order mark shifted every member split out of a section
   document by one character.** On any Power Query SDK connector - all of which
   start with a BOM - `pq list` named members that `pq show --member` and

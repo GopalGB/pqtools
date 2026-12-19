@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import dataclasses as _dataclasses
 import datetime
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import core as _core
@@ -41,6 +41,7 @@ from .builtins._shared import (
 )
 from .builtins._type import _PRIMITIVE_TYPES, _classify, _MType
 from .catalog import explain as _explain_documented
+from .core import MQueryError
 from .core import ast as _parse_ast
 from .io import DENY_ALL, IOBlockedError, IOPolicy
 
@@ -114,15 +115,129 @@ class _Thunk:
     can be reported by the identifier that closes it.
     """
 
-    __slots__ = ("node", "scope", "value", "done", "active", "name")
+    __slots__ = ("node", "scope", "value", "done", "active", "name", "kind")
 
-    def __init__(self, node: dict[str, Any], scope: _Scope, name: str = "") -> None:
+    def __init__(
+        self,
+        node: dict[str, Any] | None,
+        scope: _Scope,
+        name: str = "",
+        kind: str = "",
+    ) -> None:
         self.node = node
         self.scope = scope
         self.value: Any = None
         self.done = False
         self.active = False
         self.name = name
+        # "step" for a `let` binding, "query" for another section member,
+        # "" for a record field. Only the first two are places a reader can
+        # find in their file, so only they are reported with an error.
+        self.kind = kind
+
+    def compute(self, ctx: _Ctx) -> Any:
+        assert self.node is not None
+        return _eval(self.node, self.scope, ctx)
+
+
+class BoundFile:
+    """A data file given to ``--bind`` (``bind`` in the MCP server).
+
+    ``value`` is what stands in for a step the file replaces whole: a CSV's
+    rows keyed by its header line, or the bytes of any other file. ``data``
+    is the file itself, kept for the one step with a documented reading of
+    it - see `_BoundStep`.
+    """
+
+    __slots__ = ("data", "_read", "_value", "_done")
+
+    def __init__(self, data: bytes, read: Callable[[], Any] | None = None) -> None:
+        self.data = data
+        self._read = read
+        self._value: Any = None
+        self._done = False
+
+    @property
+    def value(self) -> Any:
+        if not self._done:
+            self._value = self.data if self._read is None else self._read()
+            self._done = True
+        return self._value
+
+
+class _BoundStep(_Thunk):
+    """A step (or a whole query) a `BoundFile` was bound to.
+
+    A step written ``Csv.Document(<source>, <options>)`` keeps its own call
+    and reads the bound file in place of ``<source>``: the delimiter,
+    encoding and quoting the author chose still apply, and the table comes
+    back as Csv.Document returns it - ``Column1..ColumnN``, the file's
+    header line as the first row. That is what the next step Power Query
+    writes, ``Table.PromoteHeaders``, expects. Handing it rows that were
+    already keyed by the header promoted a data row instead and dropped the
+    real header, with nothing in the result to say so.
+
+    Every other step is replaced whole by ``BoundFile.value``; its own
+    expression is never evaluated.
+    """
+
+    __slots__ = ("bound",)
+
+    def __init__(
+        self,
+        bound: BoundFile,
+        node: dict[str, Any] | None,
+        scope: _Scope,
+        name: str,
+        kind: str,
+    ) -> None:
+        super().__init__(node, scope, name, kind)
+        self.bound = bound
+
+    def compute(self, ctx: _Ctx) -> Any:
+        rest = None if self.node is None else _csv_document_rest(self.node, self.scope)
+        if rest is None:
+            return self.bound.value
+        arguments = [self.bound.data, *(_eval(arg, self.scope, ctx) for arg in rest)]
+        return BUILTINS["Csv.Document"](arguments, ctx)
+
+
+class _Member(_Thunk):
+    """Another shared member of the section the query came from.
+
+    "Section member expressions may refer to other section members within the
+    same section directly by member name", and "the expression component of a
+    section-member must not be evaluated before the section member is
+    accessed" (learn.microsoft.com/en-us/powerquery-m/m-spec-sections). So
+    it is parsed, as well as evaluated, only when something names it: a
+    report with fifty queries costs the one being run and what it uses.
+    """
+
+    __slots__ = ("members", "bound")
+
+    def __init__(
+        self,
+        members: Mapping[str, str],
+        scope: _Scope,
+        name: str,
+        bound: BoundFile | None = None,
+    ) -> None:
+        super().__init__(None, scope, name, "query")
+        self.members = members
+        self.bound = bound
+
+    def compute(self, ctx: _Ctx) -> Any:
+        if self.node is None:
+            parsed = _parse_ast(self.members[self.name])
+            self.node = _without_query_meta(parsed, self.name, ctx)
+            steps = ctx.qualified.get(self.name)
+            if steps and ctx.bindable is not None:
+                for let in _let_nodes(self.node):
+                    ctx.bindable[let] = steps
+        if self.bound is not None:
+            step = _BoundStep(self.bound, self.node, self.scope, self.name, "query")
+            return step.compute(ctx)
+        return _eval(self.node, self.scope, ctx)
 
 
 class _Lambda:
@@ -194,7 +309,15 @@ class _Ctx:
     call the bare ``_invoke(callee, args, ctx)``.
     """
 
-    __slots__ = ("bindings", "budget", "invoke", "io")
+    __slots__ = (
+        "bindings",
+        "budget",
+        "invoke",
+        "io",
+        "bindable",
+        "qualified",
+        "dropped_meta",
+    )
 
     def __init__(
         self,
@@ -202,16 +325,28 @@ class _Ctx:
         budget: _Budget,
         invoke: Callable[[Any, list[Any], _Ctx], Any],
         io: IOPolicy = DENY_ALL,
+        bindable: dict[int, dict[str, Any]] | None = None,
+        qualified: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.bindings = bindings
         self.budget = budget
         self.invoke = invoke
         self.io = io
+        # Which bindings each `let` expression takes, by node identity; None
+        # means every `let` takes `bindings`. Set when other queries are in
+        # scope, so that binding `Source` replaces the `Source` of the query
+        # being run and not the `Source` step every other query also has.
+        # `qualified` holds the `Query!Step` bindings, by query, until that
+        # query is parsed and its own `let` expressions can be entered here.
+        self.bindable = bindable
+        self.qualified = qualified or {}
+        # Queries whose `meta` record was not kept; see `_without_query_meta`.
+        self.dropped_meta: list[str] = []
 
 
 # Re-exported from _shared so callers have one import site for the evaluator's
 # public surface; declared here so the re-export is explicit to type checkers.
-__all__ = ["BUILTINS", "EvalError", "UnsupportedError", "evaluate"]
+__all__ = ["BUILTINS", "BoundFile", "EvalError", "UnsupportedError", "evaluate"]
 
 
 def evaluate(
@@ -220,6 +355,8 @@ def evaluate(
     bindings: dict[str, Any] | None = None,
     max_steps: int = _MAX_STEPS_DEFAULT,
     io: IOPolicy = DENY_ALL,
+    members: Mapping[str, str] | None = None,
+    name: str | None = None,
 ) -> Any:
     """Evaluate an M transformation chain against caller-supplied data.
 
@@ -235,6 +372,19 @@ def evaluate(
     ``Source = Csv.Document(File.Contents(...))`` connector step without
     ever calling the connector.
 
+    A binding that is a :class:`BoundFile` (what ``--bind NAME=FILE`` makes)
+    replaces the step whole too, with one exception: a step written
+    ``Csv.Document(<source>, ...)`` runs as written over the file's bytes,
+    so its own options apply and the header row is still a row.
+
+    `members` are the queries of the document `source` came from, by name,
+    as M expressions, and `name` is the one `source` is. `source` may name
+    the others, they may name each other and `source`, and each is parsed
+    and evaluated only if something does. With `members` given, `bindings`
+    replaces steps of `source` alone - not same-named steps inside the
+    other queries - a binding named after a query replaces that query, and
+    a binding named ``Query!Step`` replaces that step of that query.
+
     `max_steps` bounds the total number of AST nodes visited (including
     every iteration of every ``List.Transform``/``Table.SelectRows``/...
     callback), so a runaway or hostile query cannot hang the caller -
@@ -243,13 +393,58 @@ def evaluate(
     tree = _parse_ast(source)
     resolved_bindings = dict(bindings) if bindings else {}
     scope = _Scope(None)
+    if members:
+        for other in members:
+            scope.vars[other] = _Member(members, scope.excluding(other), other)
     # Pre-populate the root scope directly too, not only `let` processing:
     # a query that references a bound name without ever binding it itself
     # (e.g. `Table.RowCount(Source)` with no enclosing `let Source = ...`)
-    # must still resolve it.
-    scope.vars.update(resolved_bindings)
-    ctx = _Ctx(resolved_bindings, _Budget(max_steps), _invoke, io)
+    # must still resolve it. A name that is also another query replaces that
+    # query, which is how a parameter query is overridden.
+    qualified: dict[str, dict[str, Any]] = {}
+    for key in list(resolved_bindings):
+        # `Query!Step`, M's own section-access spelling, names a step of
+        # another query. Only when the part before the `!` is a query that
+        # is in scope; any other name is taken whole, as it always was.
+        query, mark, step = key.partition("!")
+        if not (members and mark and step and query in members):
+            continue
+        if query == name:
+            resolved_bindings[step] = resolved_bindings.pop(key)
+        else:
+            qualified.setdefault(query, {})[step] = resolved_bindings.pop(key)
+    for key, bound in resolved_bindings.items():
+        if not isinstance(bound, BoundFile):
+            scope.vars[key] = bound
+        elif members and key in members:
+            scope.vars[key] = _Member(members, scope.excluding(key), key, bound)
+        else:
+            scope.vars[key] = _BoundStep(bound, None, scope, key, "")
+    bindable: dict[int, dict[str, Any]] | None = None
+    if members:
+        bindable = dict.fromkeys(_let_nodes(tree), resolved_bindings)
+    ctx = _Ctx(resolved_bindings, _Budget(max_steps), _invoke, io, bindable, qualified)
+    if members and name is not None:
+        # The query being run, as the others see it: one value, computed
+        # once, and a cycle through it is reported as a cycle. A binding of
+        # the same name is already in its place and is what gets returned.
+        if name not in resolved_bindings:
+            tree = _without_query_meta(tree, name, ctx)
+            scope.vars[name] = _Thunk(tree, scope.excluding(name), name)
+        return _force(scope.vars[name], ctx)
     return _eval(tree, scope, ctx)
+
+
+def _let_nodes(tree: dict[str, Any]) -> list[int]:
+    """Identity of every `let` expression in `tree`."""
+    found: list[int] = []
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if node.get("kind") == "LetExpression":
+            found.append(id(node))
+        pending.extend(node.get("children") or ())
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -370,7 +565,15 @@ def _force(value: Any, ctx: _Ctx) -> Any:
         raise EvalError(f"circular reference{where}")
     value.active = True
     try:
-        value.value = _eval(value.node, value.scope, ctx)
+        value.value = value.compute(ctx)
+    except MQueryError as error:
+        # The innermost step and the innermost other query, once each: an
+        # outer frame must not overwrite where the failure actually was.
+        if value.kind == "step" and error.step is None:
+            error.step = value.name
+        elif value.kind == "query" and error.query is None:
+            error.query = value.name
+        raise
     finally:
         # Cleared even when evaluation raises. Without the `finally` a
         # binding that failed once stayed marked in-progress forever, so the
@@ -385,19 +588,72 @@ def _force(value: Any, ctx: _Ctx) -> Any:
     return value.value
 
 
+def _without_query_meta(node: dict[str, Any], name: str, ctx: _Ctx) -> dict[str, Any]:
+    """A query written `<value> meta [...]`, as its value.
+
+    That is how Power BI writes every parameter: `"srv01" meta
+    [IsParameterQuery = true, Type = "Text", ...]`. The record is for the
+    editor; the queries that use the parameter want the value. `meta`
+    stays refused everywhere else, for the reason given where it is
+    refused: nothing here can carry metadata. So the record is dropped,
+    the query's name is noted, and `Value.Metadata` - the one function that
+    could have read it back - refuses for the rest of this evaluation
+    rather than answer "none".
+    """
+    if node.get("kind") != "MetadataExpression":
+        return node
+    ctx.dropped_meta.append(name)
+    return _semantic(node)[0]
+
+
+_UNBOUND: Any = object()
+_NONE: dict[str, Any] = {}
+
+
+def _csv_document_rest(
+    node: dict[str, Any], scope: _Scope
+) -> list[dict[str, Any]] | None:
+    """The arguments after the first, if `node` is `Csv.Document(x, ...)`.
+
+    Exactly that shape and nothing looser: the library function by its own
+    name (not a step or parameter that shadows it), called once, with at
+    least the source argument. Anything else is None.
+    """
+    if node.get("kind") != "RecursivePrimaryExpression":
+        return None
+    head, steps_wrapper = _children(node)
+    steps = _children(steps_wrapper)
+    if head.get("kind") != "IdentifierExpression" or len(steps) != 1:
+        return None
+    if steps[0]["kind"] != "InvokeExpression":
+        return None
+    if _identifier_text(_children(head)[-1]) != "Csv.Document":
+        return None
+    if scope.lookup("Csv.Document")[0]:
+        return None
+    (args_wrapper,) = _semantic(steps[0])
+    arguments = [_semantic(csv)[0] for csv in _children(args_wrapper)]
+    return arguments[1:] if arguments else None
+
+
 def _eval_let(node: dict[str, Any], scope: _Scope, ctx: _Ctx) -> Any:
     array_wrapper, body = _semantic(node)
     child_scope = scope.child()
+    bindings = (
+        ctx.bindings if ctx.bindable is None else ctx.bindable.get(id(node), _NONE)
+    )
     for csv in _children(array_wrapper):
         (pair,) = _semantic(csv)
         key_node, value_node = _semantic(pair)
         name = _identifier_text(key_node)
-        if name in ctx.bindings:
-            child_scope.vars[name] = ctx.bindings[name]
+        inner = child_scope.excluding(name)
+        bound = bindings.get(name, _UNBOUND)
+        if isinstance(bound, BoundFile):
+            child_scope.vars[name] = _BoundStep(bound, value_node, inner, name, "step")
+        elif bound is not _UNBOUND:
+            child_scope.vars[name] = bound
         else:
-            child_scope.vars[name] = _Thunk(
-                value_node, child_scope.excluding(name), name
-            )
+            child_scope.vars[name] = _Thunk(value_node, inner, name, "step")
     return _eval(body, child_scope, ctx)
 
 

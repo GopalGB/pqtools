@@ -36,11 +36,18 @@ With the pqtools MCP server connected, call the tools. Otherwise run the CLI
 2. **`pq_check`** - fix every `error`; read every `warning` (each carries a `fix`).
 3. **`pq_eval`** on small sample data. If the query reads a file from the
    author's machine (`C:\Users\...`), `bind` that step - usually `Source` - to
-   a local CSV or JSON file. The bound step's own expression is never run.
+   a local file. A step written `Csv.Document(...)` keeps its own delimiter
+   and encoding and reads your file instead, so use an ordinary CSV with its
+   header row and leave the query's `Table.PromoteHeaders` alone. Any other
+   step (a database, SharePoint) is replaced whole and never run: a CSV
+   becomes its table, named by the header row, every value text.
 4. **`pq_format`**, then show the user the formatted query and the result.
 
 For a .pbix/.xlsx: `pq_list_queries` first, then `pq_show_query` or `pq_eval`
-with `member` set to a listed name.
+with `member` set to a listed name. A query may use the file's other queries
+(parameters, functions, staging queries); they run only if it does. To feed
+data into one of those, name its step as `"Staging!Source"` in `bind`; to
+change a parameter, set it by name in `params`.
 
 ## M that models often get wrong
 
@@ -76,7 +83,8 @@ pqtools is built to stop rather than guess. Read the error code:
 
 - **`M_PARSE_ERROR`** - the M does not parse in Power Query either. Fix it.
 - **`M_EVAL_ERROR`** - a step failed (missing column, wrong type, an `error`
-  raised). The message names the function. Fix the query.
+  raised). The reply's `step` is the step it was in, and `query` the other
+  query if it was not the one you ran. Fix the query.
 - **`M_EVAL_UNSUPPORTED`** - pqtools stopped. The name may be unknown (often a
   typo such as `Table.SelectRow`), the call may have an argument count the
   function does not take, or the construct needs Microsoft's engine or an

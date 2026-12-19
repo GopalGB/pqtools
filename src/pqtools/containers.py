@@ -34,6 +34,7 @@ import io
 import re
 import struct
 import zipfile
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -468,6 +469,63 @@ def split_shared(section_source: str, container: str = "<string>") -> dict[str, 
         return ParsedSection(section_source).members()
     except MQueryError as error:
         raise ContainerError(f"{container}: {error.message}") from error
+
+
+class Members(Mapping[str, str]):
+    """The queries one query can name - itself included - as M expressions.
+
+    Built from :func:`split_shared` statements and handed to
+    ``evaluate(members=...)``. Each ``shared Name = <expr>;`` is cut down to
+    its expression only when that name is first asked for: the cut is a
+    parse, and most queries in a report are never named by the one being run.
+    """
+
+    def __init__(self, statements: dict[str, str]) -> None:
+        self._statements = statements
+        self._expressions: dict[str, str] = {}
+
+    def __getitem__(self, name: str) -> str:
+        if name not in self._expressions:
+            self._expressions[name] = member_expression(self._statements[name])
+        return self._expressions[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._statements)
+
+    def __len__(self) -> int:
+        return len(self._statements)
+
+
+def members_in_scope(sections: list[dict[str, str]], member: str) -> Members:
+    """What `member` may name: its own section, then other sections.
+
+    `sections` holds each section's :func:`split_shared` result. The rules
+    are the specification's (m-spec-sections): a member names the others of
+    its own section directly, and a shared member of another section by its
+    bare name "so long as no member of the same name is declared in the
+    referring section and no other section has a like-named shared member".
+    A name shared by two other sections is kept, as the error the
+    specification says reading it raises.
+    """
+    own = next((found for found in sections if member in found), {})
+    visible = dict(own)
+    elsewhere: dict[str, list[str]] = {}
+    for found in sections:
+        if found is own:
+            continue
+        for name, text in found.items():
+            elsewhere.setdefault(name, []).append(text)
+    result = Members(visible)
+    for name, texts in elsewhere.items():
+        if name in own:
+            continue
+        visible[name] = texts[0]
+        if len(texts) > 1:
+            quoted = name.replace('"', '""')
+            result._expressions[name] = (
+                f'error "shared member {quoted} has multiple definitions"'
+            )
+    return result
 
 
 def _member_end(tokens: list[dict[str, Any]], shared_index: int) -> int:

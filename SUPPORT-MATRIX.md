@@ -234,6 +234,41 @@ path only - a number column holding both `null` and `#nan`, which `float64`
 represents identically. Arrow keeps a real null bitmap and so accepts that
 last one.
 
+## Known divergences from Power Query
+
+Places where pqtools gives an answer and it is not Power Query's. Each is a
+consequence of the data model - a table is a list of records - and each is
+listed because nothing in the result says so.
+
+| What | Power Query | pqtools |
+|---|---|---|
+| The columns of a table with no rows | Kept. `Table.ColumnNames(#table({"a","b"}, {}))` is `{"a","b"}`; a filter that matches nothing still has its columns. | **Lost.** The same call is `{}`. `Table.ColumnCount` is `0`, `Table.Schema` has no rows, `--format csv` prints no header line, and a later step that names a column of the empty table is not refused. |
+| An error inside one cell | Held in that cell; the rest of the table loads. | The evaluation stops at the first one, with the error and the step it was in. `Table.TransformColumnTypes` says so in its message. |
+| Metadata (`meta`, `Value.Metadata`) | Carried on any value. | Not carried. `meta` is refused, except that a whole query written `value meta [...]` - a Power BI parameter - runs for its value; after that `Value.Metadata` refuses rather than report "none". |
+
+The first is the one to know about when a result is unexpectedly empty: the
+MCP server's `pq_eval` adds a `note` to any reply with no rows saying its
+columns are not known. Fixing it means tables carrying their columns apart
+from their rows, through every table function; it is not done.
+
+## Queries that use other queries
+
+`pq eval FILE --member NAME` (and `pq_eval` with `member`, and
+`pqtools.open(FILE).eval(NAME)`) puts the file's other **shared** members in
+scope, by the rules of the specification's section chapter: a member names the
+others of its section directly, each is evaluated only when named, a cycle is
+an error, and a shared name defined by two other sections is an error when
+read. Not covered:
+
+- Members declared without `shared`. Power BI and Excel write every query as
+  shared, so `list`, `show` and `eval` see only those; a reference to a
+  private member is refused as an unknown identifier.
+- `Section1!Name`, `#shared` and `#sections` inside a query: refused by name.
+- A member whose name is also a library function's hides the function for the
+  queries of that file. The specification puts both in one global environment
+  and does not say which wins.
+- `.pbip` projects (below).
+
 ## Tool-level gaps, named
 
 The sections above are about M. These are about the tool, and they are

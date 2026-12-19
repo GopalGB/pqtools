@@ -1,4 +1,3 @@
-Column1,Column2,Column3,Column4,Column5
 OrderID,Customer,Region,Amount,OrderDate
 1001,Alice Chen,East,250.00,2024-01-15
 1002,Bob Diaz,West,75.50,2024-01-16

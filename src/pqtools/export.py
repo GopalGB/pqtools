@@ -513,7 +513,12 @@ class PqFile:
         find. The default stays `DENY_ALL`: reaching the network is the
         caller's decision to make explicitly, here as on the command line.
         """
-        return evaluate(self.source(name), bindings=bindings, io=io)
+        if name not in self._members:
+            return evaluate(self.source(name), bindings=bindings, io=io)
+        members = containers.members_in_scope([self._members], name)
+        return evaluate(
+            self.source(name), bindings=bindings, io=io, members=members, name=name
+        )
 
 
 def open(path: str | Path) -> PqFile:

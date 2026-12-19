@@ -40,7 +40,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import IO, Any
@@ -131,7 +131,8 @@ _PATH = {
 _MEMBER = {
     "type": "string",
     "description": "Name of one query inside a .pbix/.xlsx or section document "
-    "(see pq_list_queries).",
+    "(see pq_list_queries). It may use the file's other queries - parameters, "
+    "functions, staging queries - and they run only if it does.",
 }
 
 
@@ -161,7 +162,9 @@ class Server:
                         "(C:\\Users\\...): use `bind` to substitute a local "
                         "CSV/JSON file for that step. Anything pqtools cannot "
                         "run exactly fails with a typed error naming the "
-                        "construct (M_EVAL_UNSUPPORTED) - it never approximates."
+                        "construct (M_EVAL_UNSUPPORTED) - it never approximates. "
+                        "A failure names the `step` it was in (and the "
+                        "`query`, if that was another one)."
                     ),
                     "inputSchema": _schema(
                         {
@@ -171,19 +174,27 @@ class Server:
                             "bind": {
                                 "type": "object",
                                 "additionalProperties": {"type": "string"},
-                                "description": "Replace let-bindings with data "
-                                'files, e.g. {"Source": "/data/sales.csv"}. The '
-                                "binding's own expression is never run. .csv "
-                                "loads as rows of text values, .json as its "
-                                "content, .xlsx as an Excel.Workbook navigation "
-                                "table.",
+                                "description": "Give a step a local data file, "
+                                'e.g. {"Source": "sales.csv"}. A step written '
+                                "Csv.Document(...) keeps its own options and "
+                                "reads this file instead of its source, so an "
+                                "ordinary CSV with a header row works with the "
+                                "query's own Table.PromoteHeaders. Any other "
+                                "step is replaced whole and never run: a .csv "
+                                "becomes a table named by its header row (all "
+                                "text), a .json its content, an .xlsx the "
+                                "Excel.Workbook navigation table. With `member`, "
+                                'a name is a step of that query; "Other!Step" '
+                                "is a step of another query, and a query's own "
+                                "name replaces that whole query.",
                             },
                             "params": {
                                 "type": "object",
                                 "additionalProperties": {"type": "string"},
-                                "description": "Set let-bindings to M "
-                                'expressions, e.g. {"StartDate": '
-                                '"#date(2024, 1, 1)", "Region": "\\"West\\""}.',
+                                "description": "Set a step, or a parameter "
+                                "query of the file, to an M expression, e.g. "
+                                '{"StartDate": "#date(2024, 1, 1)", "Region": '
+                                '"\\"West\\""}.',
                             },
                             "max_rows": {
                                 "type": "integer",
@@ -498,7 +509,7 @@ class Server:
         except (OSError, UnicodeDecodeError, MQueryError) as error:
             # The same three families `pq` turns into an exit-2 error line.
             code = getattr(error, "code", "M_IO_ERROR")
-            payload = {"code": code, "message": str(error)}
+            payload = {"code": code, "message": str(error), **cli._where(error)}
             return _result(request_id, _content(payload, is_error=True))
         except RecursionError:
             payload = {
@@ -535,10 +546,11 @@ class Server:
         _known(arguments, {"source", "path", "member", "bind", "params", "max_rows"})
         member = _optional_str(arguments, "member")
         source, path = self._source_or_path(arguments)
+        members: Mapping[str, str] = {}
         if path is not None:
-            text = cli._eval_source(path, member)
+            text, members = cli._eval_target(path, member)
         elif member is not None:
-            text = cli._member_source(source, "<source>", member)
+            text, members = cli._member_target(source, "<source>", member)
         else:
             text = source
         bindings: dict[str, Any] = {}
@@ -553,15 +565,25 @@ class Server:
             or not 1 <= max_rows <= MAX_MAX_ROWS
         ):
             raise ArgumentError(f"max_rows must be an integer 1..{MAX_MAX_ROWS}")
-        result = evaluate(text, bindings=bindings, io=self.policy)
+        result = evaluate(
+            text, bindings=bindings, io=self.policy, members=members, name=member
+        )
         # Through the CLI's own fallback, so a value `pq eval` refuses to
         # print (an unread database table) is refused here too, by name.
-        value = json.loads(json.dumps(result, default=cli._unprintable))
+        value = cli._strict_json(result)
         if not isinstance(value, list):
             return {"result": value}
         reply: dict[str, Any] = {"rows": len(value)}
         if value and all(isinstance(row, dict) for row in value):
             reply["columns"] = list(value[0])
+        elif not value:
+            # Said, not left to be inferred from an empty list: a model
+            # reading `[]` would otherwise report "no columns" as a finding.
+            reply["note"] = (
+                "no rows. If this is a table, its columns are not known: "
+                "pqtools does not keep the columns of a table with no rows "
+                "(Power Query does) - see SUPPORT-MATRIX.md"
+            )
         reply["result"] = value[:max_rows]
         if len(value) > max_rows:
             reply["truncated"] = (

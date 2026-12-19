@@ -162,14 +162,14 @@ def _list_average(args: list[Any], ctx: _Ctx) -> Any:
         # Microsoft documents neither a rounding rule nor a datetime result
         # for it, so the ambiguous case is refused rather than guessed. The
         # page's own example averages to an exact day and runs.
-        total = sum(item.toordinal() for item in items)
-        if total % len(items):
+        days = sum(item.toordinal() for item in items)
+        if days % len(items):
             raise UnsupportedError(
                 "List.Average of dates whose mean falls between two days: the "
                 "reference says the result keeps the input datatype but does "
                 "not define how a fractional day is rounded"
             )
-        return datetime.date.fromordinal(total // len(items))
+        return datetime.date.fromordinal(days // len(items))
 
     # datetime and datetimezone: microsecond resolution, so the mean is
     # exact. A datetimezone list must share one offset - averaging values

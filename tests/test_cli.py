@@ -81,7 +81,8 @@ def _demo_query(tmp_path: Path) -> Path:
     path = tmp_path / "demo.pq"
     path.write_text(
         'let Source = Csv.Document(File.Contents("ignored.csv")), '
-        'Kept = Table.SelectRows(Source, each [b] <> "y"), '
+        "Promoted = Table.PromoteHeaders(Source), "
+        'Kept = Table.SelectRows(Promoted, each [b] <> "y"), '
         'Renamed = Table.RenameColumns(Kept, {{"a", "id"}}) '
         "in Renamed",
         encoding="utf-8",

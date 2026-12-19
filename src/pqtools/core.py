@@ -62,6 +62,12 @@ _RESERVED = {
 
 class MQueryError(Exception):
     code = "MQUERY_ERROR"
+    # Where an evaluation failed: the `let` step being computed, and the
+    # other query it was in when that query is not the one being run. Set by
+    # the evaluator, never part of the message - M's own `try` reads the
+    # message, and a query must not see text Power Query would not give it.
+    step: str | None = None
+    query: str | None = None
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
