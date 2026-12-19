@@ -550,10 +550,13 @@ def test_mcp_results_are_strict_json(tmp_path: Path) -> None:
 
 
 def test_mcp_says_that_an_empty_result_has_no_known_columns(tmp_path: Path) -> None:
+    # Promoting the headers of a table with no first row: no rule says what
+    # the columns are, so none are reported (tests/test_empty_table_columns.py
+    # covers the results whose columns ARE known).
     failed, reply = _call(
         tmp_path,
         "pq_eval",
-        source='Table.SelectRows(#table({"a"}, {{1}}), each [a] > 5)',
+        source='Table.PromoteHeaders(#table({"a"}, {}))',
     )
     assert not failed
     assert reply["rows"] == 0 and reply["result"] == []

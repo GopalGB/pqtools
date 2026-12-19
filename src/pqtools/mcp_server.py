@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from . import cli, core
+from .builtins._shared import EmptyTable
 from .core import (
     MQueryError,
     check,
@@ -576,13 +577,16 @@ class Server:
         reply: dict[str, Any] = {"rows": len(value)}
         if value and all(isinstance(row, dict) for row in value):
             reply["columns"] = list(value[0])
+        elif isinstance(result, EmptyTable):
+            reply["columns"] = list(result.columns)
         elif not value:
             # Said, not left to be inferred from an empty list: a model
             # reading `[]` would otherwise report "no columns" as a finding.
             reply["note"] = (
                 "no rows. If this is a table, its columns are not known: "
-                "pqtools does not keep the columns of a table with no rows "
-                "(Power Query does) - see SUPPORT-MATRIX.md"
+                "a step in this query is one pqtools does not carry the "
+                "columns of an empty table through (Power Query always "
+                "does) - see SUPPORT-MATRIX.md"
             )
         reply["result"] = value[:max_rows]
         if len(value) > max_rows:

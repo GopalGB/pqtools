@@ -242,14 +242,25 @@ listed because nothing in the result says so.
 
 | What | Power Query | pqtools |
 |---|---|---|
-| The columns of a table with no rows | Kept. `Table.ColumnNames(#table({"a","b"}, {}))` is `{"a","b"}`; a filter that matches nothing still has its columns. | **Lost.** The same call is `{}`. `Table.ColumnCount` is `0`, `Table.Schema` has no rows, `--format csv` prints no header line, and a later step that names a column of the empty table is not refused. |
+| The columns of a table with no rows | Kept, always. `Table.ColumnNames(#table({"a","b"}, {}))` is `{"a","b"}`; a filter that matches nothing still has its columns. | **Kept through the functions listed below, lost through any other.** Where they are lost the table reads as having none: `Table.ColumnNames` is `{}`, `--format csv` prints no header line, and a step that names a column is not refused. Column *types* of an empty table are not kept at all: `Table.Schema` reports each as `any`. |
 | An error inside one cell | Held in that cell; the rest of the table loads. | The evaluation stops at the first one, with the error and the step it was in. `Table.TransformColumnTypes` says so in its message. |
 | Metadata (`meta`, `Value.Metadata`) | Carried on any value. | Not carried. `meta` is refused, except that a whole query written `value meta [...]` - a Power BI parameter - runs for its value; after that `Value.Metadata` refuses rather than report "none". |
 
-The first is the one to know about when a result is unexpectedly empty: the
-MCP server's `pq_eval` adds a `note` to any reply with no rows saying its
-columns are not known. Fixing it means tables carrying their columns apart
-from their rows, through every table function; it is not done.
+The first is the one to know about when a result is unexpectedly empty. An
+empty result keeps its columns when every step that produced it is one of
+these 43 functions, called without an option that changes its shape and
+naming only columns the table has:
+
+<!-- empty-table-functions -->
+`#table`, `Table.AddColumn`, `Table.AddIndexColumn`, `Table.AlternateRows`, `Table.Buffer`, `Table.Combine`, `Table.Distinct`, `Table.DuplicateColumn`, `Table.ExpandRecordColumn`, `Table.ExpandTableColumn`, `Table.FillDown`, `Table.FillUp`, `Table.FindText`, `Table.FirstN`, `Table.FromRecords`, `Table.FromRows`, `Table.Group`, `Table.LastN`, `Table.MaxN`, `Table.MinN`, `Table.NestedJoin`, `Table.PrefixColumns`, `Table.Range`, `Table.RemoveColumns`, `Table.RemoveFirstN`, `Table.RemoveLastN`, `Table.RemoveMatchingRows`, `Table.RemoveRows`, `Table.RemoveRowsWithErrors`, `Table.RenameColumns`, `Table.ReorderColumns`, `Table.ReplaceErrorValues`, `Table.ReplaceValue`, `Table.ReverseRows`, `Table.SelectColumns`, `Table.SelectRows`, `Table.Skip`, `Table.Sort`, `Table.StopFolding`, `Table.TransformColumnTypes`, `Table.TransformColumns`, `Table.Unpivot`, `Table.UnpivotOtherColumns`
+<!-- /empty-table-functions -->
+
+Each has a rule in `builtins/_columns.py`, and `tests/test_empty_table_columns.py`
+holds every rule to what the same call returns on a table with rows. Any
+other function - `Table.PromoteHeaders`, `Table.Join`, `Table.Pivot`, a
+connector - returns an empty table whose columns are not known, exactly as
+before; the MCP server's `pq_eval` says so in a `note`, and reports
+`columns` when they are known. A column is never guessed.
 
 ## Queries that use other queries
 

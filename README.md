@@ -454,7 +454,10 @@ pq eval report.xlsx --member BaseData --bind Source=./local-copy.xlsx
 ```
 
 A **table** is simply `list[dict[str, Any]]` - a list of records. A record is
-`dict[str, Any]`. A list is `list[Any]`. That is the whole data model.
+`dict[str, Any]`. A list is `list[Any]`. That is the whole data model, with
+one addition: a table with no rows is an empty list that, where pqtools is
+certain of them, still knows its column names (`pqtools.builtins._shared.EmptyTable`,
+equal to `[]`; `.columns` holds them).
 
 **Worked example.** Given `report.pq`:
 

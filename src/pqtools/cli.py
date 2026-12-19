@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import catalog, containers
-from .builtins._shared import _DeferredRows, _type_name
+from .builtins._shared import EmptyTable, _DeferredRows, _type_name
 from .builtins._type import _MType
 from .containers import ContainerError
 from .core import (
@@ -372,6 +372,8 @@ def _print_csv(rows: list[dict[str, Any]]) -> None:
         for column, cell in row.items():
             _reject_deferred(cell, column)
     fieldnames: list[str] = list(rows[0].keys()) if rows else []
+    if isinstance(rows, EmptyTable):
+        fieldnames = list(rows.columns)
     writer = csv.DictWriter(sys.stdout, fieldnames=fieldnames, lineterminator="\n")
     writer.writeheader()
     for row in rows:

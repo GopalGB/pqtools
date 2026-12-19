@@ -59,9 +59,19 @@ which was tagged but never published, plus:
   M's own `try` sees what it always saw.
 - `evaluate(..., members=, name=)` and `pqtools.evaluate.BoundFile` for the
   two features above from Python.
-- `pq_eval` adds a `note` to a reply with no rows: its columns are not known.
-  SUPPORT-MATRIX.md gains a "Known divergences" section stating that, and
-  what cross-query evaluation does not cover.
+- **A table with no rows keeps its columns** through the functions that
+  have a rule for it - filtering, sorting, renaming, adding, removing and
+  selecting columns, grouping, a nested join, expanding, unpivoting,
+  `#table` and the other constructors; SUPPORT-MATRIX.md lists all of them.
+  `Table.ColumnNames(Table.SelectRows(t, each false))` was `{}` and is now
+  the columns of `t`; `--format csv` prints the header of an empty result,
+  `pq_eval` reports its `columns`, and naming a column the empty table does
+  not have is the error it would be on a table with rows. Through any other
+  function the columns are not known, as before - `pq_eval` says so in a
+  `note` - and a column is never guessed: every rule is held to what the
+  same call returns on a table with rows.
+- SUPPORT-MATRIX.md gains a "Known divergences" section, and states what
+  cross-query evaluation does not cover.
 - Manifests for more agent clients: `gemini-extension.json` and `GEMINI.md`
   (Gemini CLI: `gemini extensions install https://github.com/GopalGB/pqtools`),
   a root `skills/` copy of the `power-query` skill for clients that read

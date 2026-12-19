@@ -42,6 +42,7 @@ from ._shared import (
     _MISSING_FIELD_ERROR,
     _MISSING_FIELD_IGNORE,
     _QUOTE_CSV,
+    EmptyTable,
     EvalError,
     UnsupportedError,
     _arity,
@@ -90,6 +91,8 @@ def _is_invocable(value: Any) -> bool:
 
 
 def _column_order(table: list[dict[str, Any]]) -> list[str]:
+    if isinstance(table, EmptyTable):
+        return list(table.columns)
     return list(table[0].keys()) if table else []
 
 
@@ -865,8 +868,7 @@ def _table_buffer(args: list[Any], ctx: _Ctx) -> Any:
 
 def _table_column_count(args: list[Any], ctx: _Ctx) -> Any:
     _arity("Table.ColumnCount", args, 1)
-    table = _require_table(args[0])
-    return len(table[0]) if table else 0
+    return len(_column_order(_require_table(args[0])))
 
 
 def _table_is_empty(args: list[Any], ctx: _Ctx) -> Any:
@@ -878,7 +880,7 @@ def _table_has_columns(args: list[Any], ctx: _Ctx) -> Any:
     _arity("Table.HasColumns", args, 2)
     table = _require_table(args[0])
     names = _field_name_list(args[1])
-    header = set(table[0].keys()) if table else set()
+    header = set(_column_order(table))
     return all(name in header for name in names)
 
 
@@ -1164,7 +1166,7 @@ def _table_column(args: list[Any], ctx: _Ctx) -> Any:
     _arity("Table.Column", args, 2)
     table = _require_table(args[0])
     column = _require_str(args[1])
-    if table and column not in table[0]:
+    if (table or isinstance(table, EmptyTable)) and column not in _column_order(table):
         raise EvalError(f"Table.Column: column not found: {column}")
     return [row.get(column) for row in table]
 

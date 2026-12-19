@@ -29,7 +29,10 @@ from typing import Any
 
 from . import core as _core
 from .builtins import BUILTINS
+from .builtins._columns import RULES as _RULES_BY_NAME
+from .builtins._columns import empty_result as _empty_result
 from .builtins._shared import (
+    EmptyTable,
     EvalError,
     UnsupportedError,
     _force_rows,
@@ -46,6 +49,10 @@ from .core import ast as _parse_ast
 from .io import DENY_ALL, IOBlockedError, IOPolicy
 
 _MAX_STEPS_DEFAULT = 1_000_000
+
+# builtins/_columns.py, keyed by the function itself: `_invoke` is handed
+# the callable, not the name it was looked up under.
+_COLUMN_RULES = {BUILTINS[name]: rule for name, rule in _RULES_BY_NAME.items()}
 
 
 # --------------------------------------------------------------------------
@@ -1173,6 +1180,10 @@ def _invoke(callee: Any, args: list[Any], ctx: _Ctx) -> Any:
         )
     if callable(callee):
         result: Any = callee(args, ctx)
+        if isinstance(result, list) and not result:
+            # No rows: nothing in the value says what its columns are, so
+            # the function's rule does - or the columns are not known.
+            return _empty_result(_COLUMN_RULES.get(callee), args, result)
         return result
     raise EvalError(f"{_type_name(callee)} value is not a function")
 
@@ -1240,7 +1251,13 @@ def _record_field_access(base: Any, name: str, optional: bool) -> Any:
             # An empty table has no columns to disprove, so an unknown column is
             # indistinguishable from an empty one. Real PQ keeps the schema and
             # would return an empty list; matching that beats erroring on a filter
-            # that legitimately removed every row.
+            # that legitimately removed every row. Where the columns ARE
+            # known, a name that is not among them is the error it would be
+            # on a table with rows.
+            if isinstance(base, EmptyTable) and name not in base.columns:
+                if optional:
+                    return None
+                raise EvalError(f"column not found: {name}")
             return []
         if all(name in row for row in base):
             return [row[name] for row in base]
