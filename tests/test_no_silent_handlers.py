@@ -122,8 +122,13 @@ _PINNED: dict[tuple[str, str, str], int] = {
     ("containers.py", "_locate", "ContainerError"): 2,
     ("containers.py", "_locate", "_MemberTooLarge"): 1,
     ("containers.py", "_locate", "binascii.Error"): 1,
-    ("containers.py", "_read_pbip", "(OSError, MQueryError, UnicodeDecodeError)"): 1,
-    ("containers.py", "_read_pbip", "ValueError"): 1,
+    # A .pbip or definition.pbir that cannot be read as a JSON object is
+    # not followed; the caller then reads the folder, as it did before
+    # pointers were followed at all.
+    ("containers.py", "_json_object", "(OSError, MQueryError, ValueError)"): 1,
+    # The two handlers `_read_pbip` had, moved with the loop they sit in.
+    ("containers.py", "_pbip_files", "(OSError, MQueryError, UnicodeDecodeError)"): 1,
+    ("containers.py", "_pbip_files", "ValueError"): 1,
     ("core.py", "_final_component_is_a_symlink", "OSError"): 1,
     ("core.py", "check", "ParseError"): 1,
     ("core.py", "_run_process_bounded", "subprocess.TimeoutExpired"): 1,

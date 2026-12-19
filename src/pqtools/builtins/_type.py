@@ -1045,11 +1045,26 @@ def _type_non_nullable(args: list[Any], ctx: _Ctx) -> Any:
 # carry attached metadata, which makes Value.Metadata/RemoveMetadata fully,
 # honestly answerable rather than approximated: see each function for the
 # citation.
+#
+# One exception, and it is why Value.Metadata looks at the context first: a
+# whole query written `<value> meta [...]` - a Power BI parameter - is run
+# for its value and its record is dropped (evaluate.py,
+# `_without_query_meta`). After that "no metadata" would be false for that
+# value, and nothing says which value an argument is, so Value.Metadata
+# refuses for the rest of the evaluation. RemoveMetadata is still right:
+# the value it returns has none.
 # --------------------------------------------------------------------------
 
 
 def _value_metadata(args: list[Any], ctx: _Ctx) -> Any:
     _arity("Value.Metadata", args, 1)
+    if ctx.dropped_meta:
+        names = ", ".join(ctx.dropped_meta)
+        raise UnsupportedError(
+            f"Value.Metadata: the metadata of {names} was not kept - pqtools "
+            "runs a query written `value meta [...]` for its value and cannot "
+            "carry the record, so it will not report what metadata a value has"
+        )
     # The docs' own Value.RemoveMetadata Example 1 proves the answer for a
     # value with no metadata attached: stripping metadata and then asking
     # for it back returns the empty record `[]`. Every value here is in

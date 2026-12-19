@@ -40,12 +40,13 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import IO, Any
 
 from . import cli, core
+from .builtins._shared import EmptyTable
 from .core import (
     MQueryError,
     check,
@@ -124,14 +125,16 @@ _SOURCE = {
 }
 _PATH = {
     "type": "string",
-    "description": "Path to a .pq / .m / .pqm file, or a .pbix / .pbit / .xlsx "
-    "/ .pbip container. Relative paths resolve against the first allowed "
+    "description": "Path to a .pq / .m / .pqm file, a .pbix / .pbit / .xlsx "
+    "container, or a Power BI project: its .pbip, or one .tmdl file of its "
+    "model. Relative paths resolve against the first allowed "
     "root. Pass this OR `source`, not both.",
 }
 _MEMBER = {
     "type": "string",
     "description": "Name of one query inside a .pbix/.xlsx or section document "
-    "(see pq_list_queries).",
+    "(see pq_list_queries). It may use the file's other queries - parameters, "
+    "functions, staging queries - and they run only if it does.",
 }
 
 
@@ -161,7 +164,9 @@ class Server:
                         "(C:\\Users\\...): use `bind` to substitute a local "
                         "CSV/JSON file for that step. Anything pqtools cannot "
                         "run exactly fails with a typed error naming the "
-                        "construct (M_EVAL_UNSUPPORTED) - it never approximates."
+                        "construct (M_EVAL_UNSUPPORTED) - it never approximates. "
+                        "A failure names the `step` it was in (and the "
+                        "`query`, if that was another one)."
                     ),
                     "inputSchema": _schema(
                         {
@@ -171,19 +176,27 @@ class Server:
                             "bind": {
                                 "type": "object",
                                 "additionalProperties": {"type": "string"},
-                                "description": "Replace let-bindings with data "
-                                'files, e.g. {"Source": "/data/sales.csv"}. The '
-                                "binding's own expression is never run. .csv "
-                                "loads as rows of text values, .json as its "
-                                "content, .xlsx as an Excel.Workbook navigation "
-                                "table.",
+                                "description": "Give a step a local data file, "
+                                'e.g. {"Source": "sales.csv"}. A step written '
+                                "Csv.Document(...) keeps its own options and "
+                                "reads this file instead of its source, so an "
+                                "ordinary CSV with a header row works with the "
+                                "query's own Table.PromoteHeaders. Any other "
+                                "step is replaced whole and never run: a .csv "
+                                "becomes a table named by its header row (all "
+                                "text), a .json its content, an .xlsx the "
+                                "Excel.Workbook navigation table. With `member`, "
+                                'a name is a step of that query; "Other!Step" '
+                                "is a step of another query, and a query's own "
+                                "name replaces that whole query.",
                             },
                             "params": {
                                 "type": "object",
                                 "additionalProperties": {"type": "string"},
-                                "description": "Set let-bindings to M "
-                                'expressions, e.g. {"StartDate": '
-                                '"#date(2024, 1, 1)", "Region": "\\"West\\""}.',
+                                "description": "Set a step, or a parameter "
+                                "query of the file, to an M expression, e.g. "
+                                '{"StartDate": "#date(2024, 1, 1)", "Region": '
+                                '"\\"West\\""}.',
                             },
                             "max_rows": {
                                 "type": "integer",
@@ -261,9 +274,9 @@ class Server:
                         "List every Power Query query stored in a .pbix, .pbit "
                         "or .xlsx file (or a section document) without opening "
                         "Power BI or Excel. Each name works as `member` for "
-                        "pq_show_query and pq_eval. A .pbip project's queries "
-                        "are not listed yet: pq_check and pq_dependencies take "
-                        "a .pbip path directly."
+                        "pq_show_query and pq_eval. A .pbip project works "
+                        "too: its tables' M partitions and its named "
+                        "expressions are read from the TMDL files."
                     ),
                     "inputSchema": _schema({"path": _PATH}, ["path"]),
                     "annotations": _annotations(),
@@ -464,7 +477,7 @@ class Server:
             "- To test a query, call pq_eval. Queries from Power BI usually read "
             "a path from the author's machine; `bind` that step (usually "
             "`Source`) to a local .csv/.json file instead.\n"
-            "- For a .pbix/.pbit/.xlsx file: pq_list_queries, then "
+            "- For a .pbix/.pbit/.xlsx file or a .pbip project: pq_list_queries, then "
             "pq_show_query or pq_eval with `member`.\n"
             "- Unsure whether a function is supported? pq_explain.\n"
             "pqtools never approximates: an unsupported construct is a typed "
@@ -498,7 +511,7 @@ class Server:
         except (OSError, UnicodeDecodeError, MQueryError) as error:
             # The same three families `pq` turns into an exit-2 error line.
             code = getattr(error, "code", "M_IO_ERROR")
-            payload = {"code": code, "message": str(error)}
+            payload = {"code": code, "message": str(error), **cli._where(error)}
             return _result(request_id, _content(payload, is_error=True))
         except RecursionError:
             payload = {
@@ -535,10 +548,11 @@ class Server:
         _known(arguments, {"source", "path", "member", "bind", "params", "max_rows"})
         member = _optional_str(arguments, "member")
         source, path = self._source_or_path(arguments)
+        members: Mapping[str, str] = {}
         if path is not None:
-            text = cli._eval_source(path, member)
+            text, members = cli._eval_target(path, member)
         elif member is not None:
-            text = cli._member_source(source, "<source>", member)
+            text, members = cli._member_target(source, "<source>", member)
         else:
             text = source
         bindings: dict[str, Any] = {}
@@ -553,15 +567,28 @@ class Server:
             or not 1 <= max_rows <= MAX_MAX_ROWS
         ):
             raise ArgumentError(f"max_rows must be an integer 1..{MAX_MAX_ROWS}")
-        result = evaluate(text, bindings=bindings, io=self.policy)
+        result = evaluate(
+            text, bindings=bindings, io=self.policy, members=members, name=member
+        )
         # Through the CLI's own fallback, so a value `pq eval` refuses to
         # print (an unread database table) is refused here too, by name.
-        value = json.loads(json.dumps(result, default=cli._unprintable))
+        value = cli._strict_json(result)
         if not isinstance(value, list):
             return {"result": value}
         reply: dict[str, Any] = {"rows": len(value)}
         if value and all(isinstance(row, dict) for row in value):
             reply["columns"] = list(value[0])
+        elif isinstance(result, EmptyTable):
+            reply["columns"] = list(result.columns)
+        elif not value:
+            # Said, not left to be inferred from an empty list: a model
+            # reading `[]` would otherwise report "no columns" as a finding.
+            reply["note"] = (
+                "no rows. If this is a table, its columns are not known: "
+                "a step in this query is one pqtools does not carry the "
+                "columns of an empty table through (Power Query always "
+                "does) - see SUPPORT-MATRIX.md"
+            )
         reply["result"] = value[:max_rows]
         if len(value) > max_rows:
             reply["truncated"] = (

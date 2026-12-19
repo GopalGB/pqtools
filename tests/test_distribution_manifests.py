@@ -87,3 +87,58 @@ def test_pq_mcp_reaches_the_server(capsys: pytest.CaptureFixture[str]) -> None:
         cli.main(["mcp", "--version"])
     assert exit_.value.code == 0
     assert capsys.readouterr().out.strip() == f"pqtools-mcp {_VERSION}"
+
+
+# ------------------------------------------------- other agent clients
+
+
+def test_the_gemini_extension_starts_the_same_server_at_this_version() -> None:
+    extension = json.loads(
+        (_ROOT / "gemini-extension.json").read_text(encoding="utf-8")
+    )
+    assert extension["version"] == _VERSION
+    server = extension["mcpServers"]["pqtools"]
+    assert [server["command"], *server["args"]] == ["uvx", "pqtools", "mcp"]
+    # The context file it names has to be in the repository Gemini clones.
+    assert (_ROOT / extension["contextFileName"]).is_file()
+
+
+def test_the_root_skill_is_the_plugins_skill() -> None:
+    # Two copies, because clients look in two places: Claude Code reads the
+    # plugin's, Gemini CLI extensions and others read `skills/` at the root.
+    # A copy that drifts teaches two agents two different things.
+    plugin = _ROOT / "plugins" / "pqtools" / "skills" / "power-query" / "SKILL.md"
+    root = _ROOT / "skills" / "power-query" / "SKILL.md"
+    assert root.read_bytes() == plugin.read_bytes()
+
+
+def test_the_citation_file_names_this_version() -> None:
+    citation = (_ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert f"\nversion: {_VERSION}\n" in citation
+
+
+def test_glama_json_names_the_repository_owner() -> None:
+    glama = json.loads((_ROOT / "glama.json").read_text(encoding="utf-8"))
+    owner = _SERVER["repository"]["url"].rstrip("/").split("/")[-2]
+    assert glama["maintainers"] == [owner]
+
+
+def test_the_install_guide_gives_the_command_the_package_ships() -> None:
+    guide = (_ROOT / "llms-install.md").read_text(encoding="utf-8")
+    scripts = _PYPROJECT["project"]["scripts"]
+    assert '"args": ["pqtools", "mcp"' in guide
+    assert "pqtools-mcp" in guide and "pqtools-mcp" in scripts
+    # Its smoke test is a call that works as written.
+    from pqtools.io import IOPolicy
+    from pqtools.mcp_server import Server
+
+    server = Server(IOPolicy(file_roots=(str(_ROOT),)))
+    assert server._eval({"source": "1 + 1"}) == {"result": 2}
+    assert '`{"result": 2}`' in guide
+
+
+def test_pq_version_prints_the_installed_version(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out.strip().startswith("pq ")

@@ -234,6 +234,51 @@ path only - a number column holding both `null` and `#nan`, which `float64`
 represents identically. Arrow keeps a real null bitmap and so accepts that
 last one.
 
+## Known divergences from Power Query
+
+Places where pqtools gives an answer and it is not Power Query's. Each is a
+consequence of the data model - a table is a list of records - and each is
+listed because nothing in the result says so.
+
+| What | Power Query | pqtools |
+|---|---|---|
+| The columns of a table with no rows | Kept, always. `Table.ColumnNames(#table({"a","b"}, {}))` is `{"a","b"}`; a filter that matches nothing still has its columns. | **Kept through the functions listed below, lost through any other.** Where they are lost the table reads as having none: `Table.ColumnNames` is `{}`, `--format csv` prints no header line, and a step that names a column is not refused. Column *types* of an empty table are not kept at all: `Table.Schema` reports each as `any`. |
+| An error inside one cell | Held in that cell; the rest of the table loads. | The evaluation stops at the first one, with the error and the step it was in. `Table.TransformColumnTypes` says so in its message. |
+| Metadata (`meta`, `Value.Metadata`) | Carried on any value. | Not carried. `meta` is refused, except that a whole query written `value meta [...]` - a Power BI parameter - runs for its value; after that `Value.Metadata` refuses rather than report "none". |
+
+The first is the one to know about when a result is unexpectedly empty. An
+empty result keeps its columns when every step that produced it is one of
+these 43 functions, called without an option that changes its shape and
+naming only columns the table has:
+
+<!-- empty-table-functions -->
+`#table`, `Table.AddColumn`, `Table.AddIndexColumn`, `Table.AlternateRows`, `Table.Buffer`, `Table.Combine`, `Table.Distinct`, `Table.DuplicateColumn`, `Table.ExpandRecordColumn`, `Table.ExpandTableColumn`, `Table.FillDown`, `Table.FillUp`, `Table.FindText`, `Table.FirstN`, `Table.FromRecords`, `Table.FromRows`, `Table.Group`, `Table.LastN`, `Table.MaxN`, `Table.MinN`, `Table.NestedJoin`, `Table.PrefixColumns`, `Table.Range`, `Table.RemoveColumns`, `Table.RemoveFirstN`, `Table.RemoveLastN`, `Table.RemoveMatchingRows`, `Table.RemoveRows`, `Table.RemoveRowsWithErrors`, `Table.RenameColumns`, `Table.ReorderColumns`, `Table.ReplaceErrorValues`, `Table.ReplaceValue`, `Table.ReverseRows`, `Table.SelectColumns`, `Table.SelectRows`, `Table.Skip`, `Table.Sort`, `Table.StopFolding`, `Table.TransformColumnTypes`, `Table.TransformColumns`, `Table.Unpivot`, `Table.UnpivotOtherColumns`
+<!-- /empty-table-functions -->
+
+Each has a rule in `builtins/_columns.py`, and `tests/test_empty_table_columns.py`
+holds every rule to what the same call returns on a table with rows. Any
+other function - `Table.PromoteHeaders`, `Table.Join`, `Table.Pivot`, a
+connector - returns an empty table whose columns are not known, exactly as
+before; the MCP server's `pq_eval` says so in a `note`, and reports
+`columns` when they are known. A column is never guessed.
+
+## Queries that use other queries
+
+`pq eval FILE --member NAME` (and `pq_eval` with `member`, and
+`pqtools.open(FILE).eval(NAME)`) puts the file's other **shared** members in
+scope, by the rules of the specification's section chapter: a member names the
+others of its section directly, each is evaluated only when named, a cycle is
+an error, and a shared name defined by two other sections is an error when
+read. Not covered:
+
+- Members declared without `shared`. Power BI and Excel write every query as
+  shared, so `list`, `show` and `eval` see only those; a reference to a
+  private member is refused as an unknown identifier.
+- `Section1!Name`, `#shared` and `#sections` inside a query: refused by name.
+- A member whose name is also a library function's hides the function for the
+  queries of that file. The specification puts both in one global environment
+  and does not say which wins.
+
 ## Tool-level gaps, named
 
 The sections above are about M. These are about the tool, and they are
@@ -260,10 +305,24 @@ format from a service this package cannot test against offline, and a decode
 that is subtly wrong produces plausible rows, which is the one failure this
 package promises not to have.
 
-**`.pbip` / TMDL.** `.pbip` projects are readable by `check`, `parse`,
-`dependencies` and an `eval` of a project that holds one query. `list`, `show`
-and `--member` do not see a `.pbip`'s queries yet: they look for the `shared`
-members of a section document, and TMDL stores each query as a partition.
+**`.pbip` / TMDL.** Every verb that reads a `.pbix` reads a `.pbip`: the M in
+each table's `partition ... = m` and in each top-level `expression`, in the
+three forms Microsoft's TMDL overview gives (on the `=` line, indented on the
+lines after it, or between backticks). A table with one M partition is listed
+under the table's name; a table with several lists each partition under its
+own; two queries that would share a name are refused. A `.pbip` is followed
+to the one model its report's `definition.pbir` points at (`byPath`); a
+report bound to a workspace model (`byConnection`) is refused, having no
+model on disk. One `.tmdl` file is a valid path: its own queries, with the
+model around it in scope. A project saved as TMSL is read from `model.bim` -
+partitions whose source `type` is `m`, expressions whose `kind` is `m` - on
+the strength of the Tabular Object Model reference (`PartitionSourceType.M`,
+`ExpressionKind.M`): the TMSL partitions page on Microsoft Learn shows only
+`query` and `calculated` sources. Not read: calculated and
+entity partitions (they hold DAX, or nothing), the `TMDLScripts` folder, and
+a file that is not valid UTF-8 or cannot be opened, which is passed over.
+**Not yet run on a project saved by Power BI Desktop**: the reader is tested
+on Microsoft's documented examples and on files built to them.
 Writing to a `.pbip` raises `SafeWriteError`. TMDL round-trip fidelity - preserving everything the
 format carries that this package does not model - is a separate piece of work,
 and a partial write to a project file is a corrupted project.

@@ -15,12 +15,13 @@ import re
 import stat
 import sys
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from . import catalog, containers
-from .builtins._shared import _DeferredRows, _type_name
+from .builtins._shared import EmptyTable, _DeferredRows, _type_name
+from .builtins._type import _MType
 from .containers import ContainerError
 from .core import (
     DIAGNOSTIC_HELP,
@@ -40,7 +41,7 @@ from .core import (
     replace_source,
     update_file,
 )
-from .evaluate import BUILTINS, evaluate
+from .evaluate import BUILTINS, BoundFile, _Lambda, evaluate
 from .io import IOPolicy
 
 # Suffixes with a structured reading. Everything else binds to raw bytes,
@@ -106,14 +107,54 @@ def _unprintable(item: Any) -> Any:
         # wrong thing silently" failure mode, but the same principle: name
         # it and refuse rather than let a bare AttributeError traceback
         # stand in for an error message.
-        raise MQueryError(
-            f"cannot represent a {_type_name(item)} result as JSON ({item!r})"
-        ) from None
+        raise MQueryError(_no_json_form(item)) from None
+
+
+def _no_json_form(item: Any) -> str:
+    """Why `item` cannot be printed, in M's words rather than Python's.
+
+    This used to end with the value's `repr()`: a memory address for a
+    function, forty lines of dataclass fields for a type. Neither tells the
+    reader what to change in the query.
+    """
+    if callable(item) or isinstance(item, _Lambda):
+        return (
+            "the result is a function, which has no JSON form. Call it - "
+            "end the query with an invocation such as Query(1) - or return "
+            "the value you want to see"
+        )
+    if isinstance(item, _MType):
+        return (
+            f"the result is a type value ({item.display}), which has no JSON "
+            "form. Return a value of that type, or Type.TableSchema / "
+            "Table.Schema for a description of it"
+        )
+    return f"cannot represent a {_type_name(item)} result as JSON"
+
+
+# JSON has no token for these. `json.dumps` writes Infinity, -Infinity and
+# NaN anyway, and the output then fails in every strict parser - jq, a
+# browser, an agent's JSON.parse - on a query whose only fault is `8 / 0`.
+# M's own spelling is used instead, as text, the way a date or a duration
+# is already printed as text.
+_NON_FINITE = {"Infinity": "#infinity", "-Infinity": "-#infinity", "NaN": "#nan"}
+
+
+def _strict_json(value: Any) -> Any:
+    """`value` as plain JSON data: fallbacks applied, non-finite numbers named."""
+    text = json.dumps(value, default=_unprintable)
+    return json.loads(text, parse_constant=_NON_FINITE.__getitem__)
 
 
 def _print(value: Any, as_json: bool) -> None:
     if as_json or not isinstance(value, str):
-        print(json.dumps(value, sort_keys=True, default=_unprintable))
+        text = json.dumps(value, sort_keys=True, default=_unprintable)
+        if "Infinity" in text or "NaN" in text:
+            # Rare, so the second pass is paid only when one may be present;
+            # a text value that merely contains the word comes back unchanged.
+            data = json.loads(text, parse_constant=_NON_FINITE.__getitem__)
+            text = json.dumps(data, sort_keys=True, allow_nan=False)
+        print(text)
     else:
         print(value, end="" if value.endswith("\n") else "\n")
 
@@ -130,23 +171,54 @@ def _eval_source(file: Path, member: str | None) -> str:
     `evaluate()`, so this function is the one place that slicing has to be
     correct; both verbs use it so there is only one place to get it right.
     """
+    return _eval_target(file, member)[0]
+
+
+def _eval_target(file: Path, member: str | None) -> tuple[str, Mapping[str, str]]:
+    """The source `eval` runs, and the other queries it may name."""
     if _is_container(file):
-        sections = containers.read_sections(file)
+        if member is None and file.suffix.lower() == ".tmdl":
+            # A table's own file holds one query: that is the one meant.
+            own = [
+                name
+                for section in containers.named_sections(file)
+                for name in containers.split_shared(section.source, section.container)
+            ]
+            if len(own) == 1:
+                member = own[0]
         if member is not None:
-            for section in sections:
-                members = containers.split_shared(section.source, section.container)
+            split = [
+                containers.split_shared(section.source, section.container)
+                for section in containers.named_sections(file, whole_model=True)
+            ]
+            for members in split:
                 if member in members:
-                    return _member_expression(members[member])
+                    return (
+                        _member_expression(members[member]),
+                        containers.members_in_scope(split, member),
+                    )
             raise MQueryError(f"no shared member named {member!r}")
+        sections = containers.read_sections(file)
         if len(sections) != 1:
             raise MQueryError(
                 f"{file}: eval on a container with multiple sections requires --member"
             )
-        return sections[0].source
+        return sections[0].source, {}
     text = _source(file)
     if member is not None:
-        return _member_source(text, str(file), member)
-    return text
+        return _member_target(text, str(file), member)
+    return text, {}
+
+
+def _member_target(
+    text: str, container: str, member: str
+) -> tuple[str, Mapping[str, str]]:
+    members = containers.split_shared(text, container)
+    if member not in members:
+        raise MQueryError(f"{container}: no shared member named {member!r}")
+    return _member_expression(members[member]), containers.members_in_scope(
+        [members], member
+    )
 
 
 def _expand_one(token: str) -> list[Path]:
@@ -193,9 +265,11 @@ def _load_binding(path: Path) -> Any:
     """Read PATH into the value the bound step should produce.
 
     The rule is "whatever pqtools would get from this file", so a bind lines
-    up with the step it replaces: a `.csv` step yields records, a `.json` step
-    the parsed document, a workbook step the Excel.Workbook navigation table,
-    and anything else the bytes File.Contents returns.
+    up with the step it replaces: a `.json` step yields the parsed document,
+    a workbook step the Excel.Workbook navigation table, and anything else a
+    `BoundFile` - the bytes File.Contents returns, which a step written
+    `Csv.Document(...)` parses with its own options, and which stand in for
+    any other step as they are (a `.csv` as rows keyed by its header line).
 
     That last case is why there is no longer a supported-suffix list.
     Refusing `.xlsx` was the visible symptom - Excel.Workbook is a supported
@@ -205,6 +279,7 @@ def _load_binding(path: Path) -> Any:
     """
     suffix = path.suffix.lower()
     snapshot = _snapshot(path)
+    data = snapshot.data
     if suffix in _BIND_TABLE_SUFFIXES:
         from .builtins._sources import workbook_nav_table
 
@@ -214,18 +289,27 @@ def _load_binding(path: Path) -> Any:
         # lose the real header row - which surfaces later and confusingly, as
         # "column not found" against a column the file plainly has.
         return workbook_nav_table(snapshot.data, False)
-    if suffix not in {".csv", ".json"}:
-        return snapshot.data
+    if suffix == ".json":
+        try:
+            return json.loads(_utf8(data, path))
+        except json.JSONDecodeError as error:
+            raise MQueryError(f"{path}: invalid JSON") from error
+    if suffix == ".csv":
+        # Read as rows only if the step is replaced whole. A step that is
+        # itself `Csv.Document(...)` reads `data` with its own options
+        # instead, so a Windows-1252 or `;`-separated file is not refused
+        # here for failing a reading nobody asked for.
+        return BoundFile(
+            data, lambda: list(csv.DictReader(io.StringIO(_utf8(data, path))))
+        )
+    return BoundFile(data)
+
+
+def _utf8(data: bytes, path: Path) -> str:
     try:
-        text = snapshot.data.decode("utf-8", "strict")
+        return data.decode("utf-8", "strict")
     except UnicodeDecodeError as error:
         raise MQueryError(f"{path}: source must be valid UTF-8") from error
-    if suffix == ".csv":
-        return list(csv.DictReader(io.StringIO(text)))
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        raise MQueryError(f"{path}: invalid JSON") from error
 
 
 def _parse_set_param(spec: str) -> tuple[str, str]:
@@ -297,6 +381,8 @@ def _print_csv(rows: list[dict[str, Any]]) -> None:
         for column, cell in row.items():
             _reject_deferred(cell, column)
     fieldnames: list[str] = list(rows[0].keys()) if rows else []
+    if isinstance(rows, EmptyTable):
+        fieldnames = list(rows.columns)
     writer = csv.DictWriter(sys.stdout, fieldnames=fieldnames, lineterminator="\n")
     writer.writeheader()
     for row in rows:
@@ -617,7 +703,7 @@ def _run_list(files: list[Path], args: argparse.Namespace) -> int:
     for path in files:
         try:
             if _is_container(path):
-                sections = containers.read_sections(path)
+                sections = containers.named_sections(path)
             else:
                 text = _source(path)
                 sections = [
@@ -730,14 +816,28 @@ def _clean_check_line(path: object) -> str:
 def _check_diagnostics(path: Path) -> list[Diagnostic]:
     if _is_container(path):
         sections = containers.read_sections(path)
+        known = _project_names(path)
         return [
             diagnostic
             for section in sections
             for diagnostic in check(
-                section.source, f"{section.container}!{section.path}"
+                section.source, f"{section.container}!{section.path}", known
             )
         ]
     return check(_source(path), str(path))
+
+
+def _project_names(path: Path) -> frozenset[str]:
+    """The query names of a .pbip, which keeps each query in its own file.
+
+    `check` sees one file at a time, so a query that used a parameter or
+    another table was warned about once per use: every such name was an
+    "unresolved reference". A .pbix needs none of this - its queries are one
+    document.
+    """
+    if containers.is_project(path):
+        return frozenset(containers.pbip_queries(path))
+    return frozenset()
 
 
 def _parse_records(path: Path) -> list[dict[str, Any]]:
@@ -1192,7 +1292,7 @@ def _run_eval(args: argparse.Namespace) -> int:
     # on a mistake that was visible in the command line.
     if args.to and args.out is None:
         raise MQueryError(f"--to {args.to} writes a file: pass --out PATH")
-    source = _eval_source(args.file, args.member)
+    source, members = _eval_target(args.file, args.member)
     io_policy = _io_policy(args)
     bindings: dict[str, Any] = {}
     for spec in args.bind or []:
@@ -1204,7 +1304,9 @@ def _run_eval(args: argparse.Namespace) -> int:
     for spec in args.set_param or []:
         name, text = _parse_set_param(spec)
         bindings[name] = _eval_param_literal(name, text, io_policy)
-    result = evaluate(source, bindings=bindings, io=io_policy)
+    result = evaluate(
+        source, bindings=bindings, io=io_policy, members=members, name=args.member
+    )
     if args.to:
         return _export_result(result, args.to, args.out)
     if args.format == "csv":
@@ -1478,7 +1580,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--bind",
         action="append",
         metavar="NAME=PATH",
-        help="bind a let-binding name to a .csv or .json data file (eval, repeatable)",
+        help="give step NAME a local data file (eval, repeatable). A step "
+        "written Csv.Document(...) reads the file with its own options; any "
+        "other step is replaced whole by the file's table. With --member, "
+        "QUERY!STEP names a step of another query and a query's own name "
+        "replaces that query",
     )
     parser.add_argument(
         "--set-param",
@@ -1526,6 +1632,13 @@ def main(argv: list[str] | None = None) -> int:
         from .mcp_server import main as serve_mcp
 
         return serve_mcp(tokens[1:])
+    if tokens == ["--version"]:
+        # Handled here for the reason `mcp` is: it is not a verb acting on a
+        # file, and the parser requires one.
+        from .mcp_server import _version
+
+        print(f"pq {_version()}")
+        return 0
     parser = _build_parser()
     args, extra = parser.parse_known_args(argv)
     if any(item.startswith("-") for item in extra):
@@ -1589,18 +1702,18 @@ def main(argv: list[str] | None = None) -> int:
                 return _write_container_transform(args)
             sections = containers.read_sections(args.file)
             if args.command == "check":
-                diagnostics = [
-                    diagnostic
-                    for section in sections
-                    for diagnostic in check(
-                        section.source, f"{section.container}!{section.path}"
-                    )
-                ]
+                diagnostics = _check_diagnostics(args.file)
                 if args.json:
                     _print([item.as_dict() for item in diagnostics], True)
                 else:
                     for line in render_diagnostics(diagnostics):
                         print(line)
+                    if not diagnostics:
+                        # The same rule as for a plain file below: a clean
+                        # result has to say so. An agent that lints the
+                        # `.tmdl` it just edited and gets nothing back
+                        # cannot tell "clean" from "found no M in it".
+                        print(_clean_check_line(args.file))
                 return 2 if any(item.severity == "error" for item in diagnostics) else 0
             if args.command == "parse":
                 _print(
@@ -1669,14 +1782,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (OSError, UnicodeDecodeError, MQueryError) as error:
         code = getattr(error, "code", "M_IO_ERROR")
+        where = _where(error)
         if args.json:
             print(
-                json.dumps({"code": code, "message": str(error)}, sort_keys=True),
+                json.dumps(
+                    {"code": code, "message": str(error), **where}, sort_keys=True
+                ),
                 file=sys.stderr,
             )
         else:
-            print(f"error {code}: {error}", file=sys.stderr)
+            found = ", ".join(f"{key}: {name}" for key, name in where.items())
+            suffix = f" ({found})" if found else ""
+            print(f"error {code}: {error}{suffix}", file=sys.stderr)
         return 2
+
+
+def _where(error: BaseException) -> dict[str, str]:
+    """The step, and the other query if any, an evaluation failed in."""
+    found: dict[str, str] = {}
+    step = getattr(error, "step", None)
+    query = getattr(error, "query", None)
+    if step:
+        found["step"] = step
+    if query:
+        found["query"] = query
+    return found
 
 
 if __name__ == "__main__":

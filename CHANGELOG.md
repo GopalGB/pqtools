@@ -4,12 +4,85 @@ All notable changes to pqtools. Versions follow [semver](https://semver.org);
 while the major version is 0, a minor release may change behaviour, and says so
 here.
 
-## 0.11.0 - 2026-12-10
+## 0.11.0 - 2026-12-18
 
 The first release since 0.8.0 to reach PyPI. It contains all of 0.10.0 below,
 which was tagged but never published, plus:
 
+### Changed
+
+- **`--bind` on a `Csv.Document` step reads the file the way that step does.**
+  `pq eval query.pq --bind Source=data.csv`, where `Source` is
+  `Csv.Document(File.Contents(...), [...])` - the step Power BI writes for
+  every CSV - used to hand the query rows already keyed by the CSV's header
+  line. The next step Power BI writes, `Table.PromoteHeaders`, then promoted
+  the first *data* row: the real header was gone, a row was missing, and
+  unless a later step named a column nothing failed. Now the step keeps its
+  own call and reads the bound file in place of its source, so its delimiter,
+  encoding and quoting apply and the header line is still a row to promote.
+  **Bind an ordinary CSV.** A file written for the old behaviour, with a
+  `Column1,Column2,...` line above the real header, must lose that line. A
+  step that is not a `Csv.Document` call is replaced whole, as before. The
+  same applies to `bind` in the MCP server.
+- `pq eval` prints `#infinity`, `-#infinity` and `#nan` as those texts. It
+  printed `Infinity`, `-Infinity` and `NaN`, which are not JSON: the output of
+  a query containing `8 / 0` failed in `jq` and in any strict parser.
+- A result that is a function or a type says so in M's terms. The message
+  used to end with a Python `repr`.
+
 ### Added
+
+- **A query can use the other queries in its file.** `pq eval report.pbix
+  --member Final` now resolves the parameters, functions and staging queries
+  `Final` names, as the M specification's section chapter says members may.
+  Each is parsed and evaluated only if used; a cycle is reported as one. A
+  bare `--bind`/`--set-param` name is a step of the query being run or a
+  whole other query, and `Query!Step` is a step of another query. Before
+  this, any query that named another failed with "unknown identifier". Also
+  in `pq_eval` (`member`) and `pqtools.open(FILE).eval(NAME)`.
+- **A `.pbip` project is read the way Microsoft documents TMDL.** `pq list`,
+  `pq show`, `pq eval --member` and the MCP tools now see a project's
+  queries: each table's M partition, under the table's name, and each named
+  `expression` (parameters, functions, queries that are not loaded). The
+  reader before this matched one layout - `source =`, then a line of three
+  backticks - that the TMDL overview does not show; it found nothing in a
+  partition written the documented way, never read `expression` objects,
+  and skipped any file holding two partitions without saying so.
+  `pq check` on a project no longer reports another query's name as an
+  unresolved reference (`check(..., known=)` from Python). A `.pbip` is
+  followed to the model its report points at, so a folder holding several
+  projects is no longer read as one; a single `.tmdl` file is a valid path
+  for every read verb; a project saved as TMSL is read from its `model.bim`;
+  and the `TMDLScripts` folder is left out.
+- `pq check` on a container or project with nothing to report prints
+  `FILE: OK`, as it does for a plain file. It printed nothing.
+- A whole query written `value meta [...]` - every Power BI parameter - runs
+  for its value. `meta` is still refused elsewhere, and once such a record
+  has been dropped `Value.Metadata` refuses instead of answering "none".
+- **Evaluation errors say where.** `error M_EVAL_ERROR: field not found:
+  Amount (step: Filtered, query: Staging)`; with `--json`, and from the MCP
+  server, `"step"` and `"query"` fields. The message itself is unchanged, so
+  M's own `try` sees what it always saw.
+- `evaluate(..., members=, name=)` and `pqtools.evaluate.BoundFile` for the
+  two features above from Python.
+- **A table with no rows keeps its columns** through the functions that
+  have a rule for it - filtering, sorting, renaming, adding, removing and
+  selecting columns, grouping, a nested join, expanding, unpivoting,
+  `#table` and the other constructors; SUPPORT-MATRIX.md lists all of them.
+  `Table.ColumnNames(Table.SelectRows(t, each false))` was `{}` and is now
+  the columns of `t`; `--format csv` prints the header of an empty result,
+  `pq_eval` reports its `columns`, and naming a column the empty table does
+  not have is the error it would be on a table with rows. Through any other
+  function the columns are not known, as before - `pq_eval` says so in a
+  `note` - and a column is never guessed: every rule is held to what the
+  same call returns on a table with rows.
+- SUPPORT-MATRIX.md gains a "Known divergences" section, and states what
+  cross-query evaluation does not cover.
+- Manifests for more agent clients: `gemini-extension.json` and `GEMINI.md`
+  (Gemini CLI: `gemini extensions install https://github.com/GopalGB/pqtools`),
+  a root `skills/` copy of the `power-query` skill for clients that read
+  skills from there, `glama.json`, and `llms-install.md`.
+- Issue and pull-request templates, a code of conduct and `CITATION.cff`.
 
 - **`pqtools-mcp`: an MCP server for AI agents.** Claude, Copilot, Cursor,
   Codex and any other Model Context Protocol client can now run, lint, format
@@ -41,6 +114,9 @@ which was tagged but never published, plus:
 
 ### Fixed
 
+- `python -m mypy src` failed under mypy 2.5 on two lines of `List.Average`
+  (one variable name used for a `Decimal` and an `int`). CI installs the
+  newest mypy, so the release job would have stopped there.
 - **A leading byte-order mark shifted every member split out of a section
   document by one character.** On any Power Query SDK connector - all of which
   start with a BOM - `pq list` named members that `pq show --member` and

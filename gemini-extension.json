@@ -1,0 +1,12 @@
+{
+  "name": "pqtools",
+  "version": "0.11.0",
+  "description": "Run, lint and format Power Query M (Power BI, Excel, Fabric) locally - no Power BI needed.",
+  "mcpServers": {
+    "pqtools": {
+      "command": "uvx",
+      "args": ["pqtools", "mcp"]
+    }
+  },
+  "contextFileName": "GEMINI.md"
+}

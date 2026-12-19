@@ -19,8 +19,9 @@ running it over predicting it. Start the MCP server with `uvx pqtools mcp`
 `power-query` skill: `/plugin marketplace add GopalGB/pqtools`, then
 `/plugin install pqtools@pqtools`.
 
-Tools: `pq_eval` (run a query; `bind` a step to a local .csv/.json, `params`
-for parameters, `max_rows`), `pq_check` (lint, with a fix per finding),
+Tools: `pq_eval` (run a query; `bind` a step to a local data file, `params`
+for parameters, `max_rows`; a `member` of a .pbix/.xlsx may use the file's
+other queries), `pq_check` (lint, with a fix per finding),
 `pq_format`, `pq_rename`, `pq_list_queries` and `pq_show_query` (the queries in
 a .pbix/.pbit/.xlsx), `pq_explain` (is a function supported? what does a
 code mean?), `pq_dependencies`. Each takes M as `source` or a file as `path`.
@@ -137,6 +138,27 @@ that authored it - bind the source step instead:
 pq eval report.pq --bind Source=data.csv
 ```
 
+`--bind NAME=FILE` gives step `NAME` a local file. If the step is written
+`Csv.Document(...)`, it keeps its own options and reads `FILE` in place of its
+source: pass an ordinary CSV, header row and all, and the query's own
+`Table.PromoteHeaders` promotes it. Any other step is replaced whole and never
+evaluated - a `.csv` becomes a table named by its header row (every value
+text), a `.json` its content, an `.xlsx` the `Excel.Workbook` navigation table.
+
+A query inside a `.pbix`/`.xlsx` or a section document may use the others:
+
+```bash
+pq eval report.pbix --member Final --bind 'Staging!Source=data.csv' --set-param Region='"West"'
+```
+
+`Staging!Source` is step `Source` of query `Staging`; a bare name is a step of
+the query being run, or a whole other query. Other queries are evaluated only
+if the one being run names them. A query written `value meta [...]` (a Power BI
+parameter) runs for its value; `meta` anywhere else is refused.
+
+JSON output is strict JSON: `#infinity`, `-#infinity` and `#nan` are printed as
+those texts, dates and durations as text.
+
 From Python (this is the import that works; `evaluate` is exported at the
 package root):
 
@@ -154,7 +176,10 @@ exactly as in Power Query.
 
 Every failure is a typed error - never a traceback, never a plausible wrong
 value. On the command line it prints as `error CODE: message` on stderr; with
-`--json` it is one object on stderr, `{"code": "...", "message": "..."}`.
+`--json` it is one object on stderr, `{"code": "...", "message": "..."}`,
+with `"step"` (the `let` step that failed) and `"query"` (the other query it
+was in) added when an evaluation got that far. The MCP server returns the same
+object.
 Exit status is 0 on success and 2 on any error, and 2 from `pq check` when a
 diagnostic of severity `error` exists (warnings alone exit 0). From Python the
 same classes are raised, each carrying the code as `.code`.

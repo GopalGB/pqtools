@@ -5,9 +5,9 @@ written the way Power Query's own UI actually emits it (not hand-simplified
 M), plus the CSV(s) it needs bound and the output a human worked out by
 hand. This module wires each one through :func:`pqtools.evaluate.evaluate`
 exactly the way the CLI does (see ``_load_binding`` in ``cli.py``: every
-``--bind NAME=path.csv`` becomes ``csv.DictReader`` over that file, and the
-result is passed as ``bindings[NAME]``) and compares the result to the
-worked-out expected table.
+``--bind NAME=path.csv`` becomes a ``BoundFile``, which a ``Csv.Document``
+step reads with its own options, and is passed as ``bindings[NAME]``) and
+compares the result to the worked-out expected table.
 
 These are the ACTUAL DONE-CRITERION for 0.5.0 (PRD, "Verification" section):
 "the four tests/fixtures/realworld/ queries evaluate correctly". Every test
@@ -49,9 +49,9 @@ _FIXTURES = Path(__file__).parent / "fixtures" / "realworld"
 def _load_scenario(name: str) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     """Load a scenario's query text, resolved bindings, and expected table.
 
-    Bindings are loaded with the CLI's own ``_load_binding`` (csv.DictReader
-    under the hood) so this test exercises exactly what ``pq eval --bind
-    NAME=file.csv`` would do - not a hand-rolled substitute loader.
+    Bindings are loaded with the CLI's own ``_load_binding`` so this test
+    exercises exactly what ``pq eval --bind NAME=file.csv`` would do - not a
+    hand-rolled substitute loader.
     """
     scenario_dir = _FIXTURES / name
     query = (scenario_dir / "query.pq").read_text(encoding="utf-8")

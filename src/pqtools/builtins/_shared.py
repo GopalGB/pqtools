@@ -370,6 +370,21 @@ def _from_text(
     return run
 
 
+class EmptyTable(list[dict[str, Any]]):
+    """A table with no rows that still knows its columns.
+
+    Equal to `[]` and usable wherever a table is, so nothing that reads rows
+    can tell the difference; the functions that report a table's columns
+    ask it. See `builtins/_columns.py` for where one comes from.
+    """
+
+    __slots__ = ("columns",)
+
+    def __init__(self, columns: tuple[str, ...]) -> None:
+        super().__init__()
+        self.columns = columns
+
+
 def _require_table(value: Any) -> list[dict[str, Any]]:
     # `_require_list` forces already; doing it here too was redundant.
     rows = _require_list(value)

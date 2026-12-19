@@ -17,7 +17,16 @@ builtin the evaluator dies on today. **Do not weaken a fixture to make it
 pass** - when pqtools implements the missing builtins, someone flips the
 markers to strict (or removes them) as the real regression gate.
 
-## Why the CSVs look "double-headered"
+## The CSVs are ordinary CSVs (since 0.11.0)
+
+Each fixture CSV used to carry a `Column1,Column2,...` line above its real
+header - the section below explains why that was needed. It no longer is:
+`--bind` on a `Csv.Document` step now runs that step over the bound file, so
+the file is read the way Power Query reads it and the real header is the row
+`Table.PromoteHeaders` promotes. The extra line was removed from all five
+files; the queries and every `expected.json` are unchanged.
+
+## Why the CSVs used to look "double-headered" (history)
 
 Power Query's `Csv.Document` does **not** promote headers by default - it
 returns a table with generic column names (`Column1`, `Column2`, ...) and

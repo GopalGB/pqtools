@@ -21,7 +21,7 @@ import textwrap
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -62,6 +62,12 @@ _RESERVED = {
 
 class MQueryError(Exception):
     code = "MQUERY_ERROR"
+    # Where an evaluation failed: the `let` step being computed, and the
+    # other query it was in when that query is not the one being run. Set by
+    # the evaluator, never part of the message - M's own `try` reads the
+    # message, and a query must not see text Power Query would not give it.
+    step: str | None = None
+    query: str | None = None
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
@@ -1093,7 +1099,15 @@ def replace_source(source: str, replacement: str) -> str:
     return replacement
 
 
-def check(source: str, file: str = "<string>") -> list[Diagnostic]:
+def check(
+    source: str, file: str = "<string>", known: Collection[str] = ()
+) -> list[Diagnostic]:
+    """Lint one M document.
+
+    `known` are names that resolve outside it - the other queries of a
+    project whose queries live in separate files. A reference to one of
+    them is not an unresolved reference (M005).
+    """
     try:
         parsed = parse(source)
     except ParseError as error:
@@ -1151,7 +1165,7 @@ def check(source: str, file: str = "<string>") -> list[Diagnostic]:
     ]
     for reference in references:
         name = str(reference["name"])
-        if name not in by_name and "." not in name:
+        if name not in by_name and "." not in name and name not in known:
             diagnostics.append(
                 Diagnostic(
                     file,

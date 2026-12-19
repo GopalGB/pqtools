@@ -1,4 +1,3 @@
-Column1,Column2,Column3
 OrderID,CustomerID,Amount
 5001,1,120.00
 5002,2,340.50

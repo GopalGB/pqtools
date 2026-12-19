@@ -32,8 +32,9 @@ North,225.0,75.0,3,150.0
 ```
 
 The query read `C:\Users\Analyst\Documents\transactions.csv` on its author's
-laptop; `--bind` hands it a local file instead, then `Table.PromoteHeaders`,
-`Table.TransformColumnTypes` and `Table.Group` run in pqtools' own evaluator,
+laptop; `--bind` hands its `Csv.Document` step a local file instead, then
+`Table.PromoteHeaders`, `Table.TransformColumnTypes` and `Table.Group` run in
+pqtools' own evaluator,
 which follows Microsoft's documentation for each function and stops with a
 typed error where it cannot. ([This exact query](https://github.com/GopalGB/pqtools/blob/master/tests/fixtures/realworld/02_group_and_aggregate/query.pq).)
 
@@ -118,7 +119,29 @@ it to `.vscode/mcp.json`:
 { "servers": { "pqtools": { "command": "uvx", "args": ["pqtools", "mcp"] } } }
 ```
 
-**Codex CLI:** `codex mcp add pqtools -- uvx pqtools mcp`
+**Codex CLI and the ChatGPT desktop app:** `codex mcp add pqtools -- uvx pqtools mcp`,
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.pqtools]
+command = "uvx"
+args = ["pqtools", "mcp"]
+```
+
+**Gemini CLI** - the server, a context file and the skill, as an extension:
+
+```text
+gemini extensions install https://github.com/GopalGB/pqtools
+```
+
+**GitHub Copilot CLI** reads the same marketplace file Claude Code does:
+`copilot plugin marketplace add GopalGB/pqtools` (not run against a release
+yet - the VS Code config above is the tested route for Copilot).
+
+**Just the skill**, for any agent that reads `SKILL.md` files (Codex, Cursor,
+Copilot, Gemini CLI and others): `npx skills add GopalGB/pqtools`. The skill
+teaches the M idioms and falls back to the `pq` command line when no MCP
+server is connected.
 
 **Claude Desktop, Windsurf and other clients** (`mcpServers` config). These
 start servers outside your project, so say which folder it may read:
@@ -135,10 +158,17 @@ start servers outside your project, so say which folder it may read:
 ```
 
 Without uv: `pip install pqtools`, then use `pqtools-mcp` as the command.
+[llms-install.md](https://github.com/GopalGB/pqtools/blob/master/llms-install.md)
+is the same setup written for an assistant to follow.
+
+**ChatGPT on the web and claude.ai** connect only to MCP servers hosted on the
+public internet. pqtools is a local server - it reads files on your machine -
+and no hosted copy exists, so use one of the desktop or command-line clients
+above with those.
 
 | Tool | What the agent gets |
 | --- | --- |
-| `pq_eval` | Runs a query (inline or from a file / `.pbix` member) and returns the rows as JSON. `bind` swaps a step for a local CSV/JSON file; `params` sets parameters. |
+| `pq_eval` | Runs a query (inline or from a file / `.pbix` member, which may use the file's other queries) and returns the rows as JSON. `bind` gives a step a local data file; `params` sets parameters. A failure names the step it was in. |
 | `pq_check` | Lint findings with line, column, severity and a suggested fix. |
 | `pq_format` | The query formatted by Microsoft's own `powerquery-formatter`. |
 | `pq_rename` | A scope-aware rename of one step, as new text. |
@@ -396,14 +426,23 @@ For a refused source - or any query carrying the authoring machine's
 pq eval report.pq --bind Source=data.csv
 ```
 
-`--bind NAME=PATH` reads `PATH` into whatever `pqtools` would get from that
-file, then substitutes it wherever `NAME` is used as a `let` binding. The
-binding's own right-hand side - the connector call - is never evaluated, which
-is what makes it irrelevant whether `pqtools` could have run it:
+`--bind NAME=PATH` gives step `NAME` a local file. What the step gets depends
+on what the step is:
 
-| `PATH` | bound value |
+- **A step written `Csv.Document(...)`** - what Power BI generates for a CSV -
+  keeps its own call and reads `PATH` in place of its source. The delimiter,
+  encoding and quoting the author chose still apply, and the table comes back
+  as `Csv.Document` returns it: `Column1..ColumnN`, the header line as the
+  first row, ready for the query's own `Table.PromoteHeaders`. So bind an
+  ordinary CSV, header row and all. (Until 0.11.0 the rows arrived already
+  keyed by the header, and `Table.PromoteHeaders` then promoted a data row.)
+- **Any other step** is replaced whole. Its right-hand side - the connector
+  call - is never evaluated, which is what makes it irrelevant whether
+  `pqtools` could have run it:
+
+| `PATH` | value of a step replaced whole |
 |---|---|
-| `.csv` | list of records via `csv.DictReader`; every value stays text |
+| `.csv` | a table named by the header row, via `csv.DictReader`; every value stays text |
 | `.json` | whatever the document holds |
 | `.xlsx`, `.xlsm`, `.xlsb` | the `Excel.Workbook` navigation table, with `useHeaders` false to match `Excel.Workbook`'s own default - the query calls `Table.PromoteHeaders` itself, exactly as Power Query generates it |
 | anything else | raw bytes, which is what `File.Contents` returns |
@@ -415,14 +454,18 @@ pq eval report.xlsx --member BaseData --bind Source=./local-copy.xlsx
 ```
 
 A **table** is simply `list[dict[str, Any]]` - a list of records. A record is
-`dict[str, Any]`. A list is `list[Any]`. That is the whole data model.
+`dict[str, Any]`. A list is `list[Any]`. That is the whole data model, with
+one addition: a table with no rows is an empty list that, where pqtools is
+certain of them, still knows its column names (`pqtools.builtins._shared.EmptyTable`,
+equal to `[]`; `.columns` holds them).
 
 **Worked example.** Given `report.pq`:
 
 ```m
 let
   Source = Csv.Document(File.Contents("ignored.csv")),
-  Kept = Table.SelectRows(Source, each [b] <> "y"),
+  Promoted = Table.PromoteHeaders(Source),
+  Kept = Table.SelectRows(Promoted, each [b] <> "y"),
   Renamed = Table.RenameColumns(Kept, {{"a", "id"}})
 in
   Renamed
@@ -442,10 +485,35 @@ $ pq eval report.pq --bind Source=data.csv
 [{"b": "x", "id": "1"}, {"b": "z", "id": "3"}]
 ```
 
-`--bind` wins over the query's own `Source` expression, so
-`Csv.Document(File.Contents("ignored.csv"))` is never called and `ignored.csv`
-is never opened. `Source` is the CSV you bound, `Kept` drops the `b = "y"` row,
-and `Renamed` renames `a` to `id`.
+`--bind` wins over the step's own source, so `File.Contents("ignored.csv")` is
+never called and `ignored.csv` is never opened. `Source` is `Csv.Document` over
+the CSV you bound, `Promoted` takes `a,b` as the header, `Kept` drops the
+`b = "y"` row, and `Renamed` renames `a` to `id`.
+
+**Queries that use other queries.** A query in a `.pbix`, an `.xlsx` or a
+section document can name the others - a parameter, a function, a staging
+query - as the M specification says section members may. They are evaluated
+only if the query being run uses them:
+
+```bash
+pq eval report.pbix --member Final
+pq eval report.pbix --member Final --bind 'Staging!Source=data.csv'
+pq eval report.pbix --member Final --set-param Region='"West"'
+```
+
+A bare `--bind`/`--set-param` name is a step of the query being run, or a
+whole other query (which is how a parameter is overridden); `Query!Step` is a
+step of another query. A query written `value meta [...]`, the shape of every
+Power BI parameter, runs for its value. When a step fails, the error says
+which, and which other query it was in:
+
+```console
+$ pq eval report.pbix --member Final
+error M_EVAL_ERROR: field not found: Amount (step: Filtered, query: Staging)
+```
+
+JSON output is strict JSON: `#infinity`, `-#infinity` and `#nan` print as those
+texts, the way a date or a duration already prints as text.
 
 Drop the `--bind` and the query reads its own file instead. Here that file does
 not exist, so it fails with a typed, exit-`2` error naming the path and the way
@@ -455,7 +523,7 @@ forward - it does not invent data and does not create the file:
 $ pq eval report.pq
 error M_EVAL_ERROR: File.Contents: no such file: ignored.csv - if this path came
 from the machine that authored the query, bind the step's result instead:
---bind Source=<local file>
+--bind Source=<local file> (step: Source)
 ```
 
 **Supported:** number/text/logical/null literals; the arithmetic, relational,
@@ -1022,11 +1090,30 @@ normally; `check` diagnostics and JSON output are labelled
 stays greppable across a batch of files. `pq eval` needs `--member NAME` to
 pick one `shared` query out of a container that holds more than one.
 
-A `.pbip` is the exception for now: `pq list`, `pq show` and `--member` look
-for the `shared` members of a section document, and a `.pbip` stores each
-query as a TMDL partition instead, so they do not see its queries. `check`,
-`parse` and `dependencies` cover every M source in the project, and `pq eval`
-runs a `.pbip` that holds exactly one.
+A `.pbip` project keeps its queries as TMDL text, one table to a file, and
+all of the above read it: each table's M partition (listed under the table's
+name, which is the name Power BI gives the query) and each named `expression`
+- the parameters, functions and queries that are not loaded. `pq list`,
+`pq show` and `--member` work on them as on a `.pbix`, one query can use
+another, and `pq check` does not mistake another query's name for an
+unresolved reference. Nothing is written to a `.pbip`.
+
+```bash
+pq list Sales.pbip
+pq eval Sales.pbip --member Orders --bind 'Staging!Source=orders.csv'
+pq check Sales.SemanticModel/definition/tables/Orders.tmdl
+```
+
+What a path means:
+
+| Path | What is read |
+|---|---|
+| `Sales.pbip` | The one semantic model its report points at (`definition.pbir`, `datasetReference.byPath`) - not everything in the folder, which may hold several projects. A report bound to a workspace model (`byConnection`) has no model on disk and is refused by name. |
+| a model folder (`Sales.SemanticModel`) | That model: its `definition/` TMDL files, or its `model.bim` if the project was saved as TMSL. |
+| one `.tmdl` file | The queries written in that file. `eval` and `check` still see the rest of the model, so a table can use a parameter kept in `expressions.tmdl`. |
+
+The `TMDLScripts` folder holds script tabs a person saved, not the model, and
+is not read.
 
 ```bash
 pq check report.pbix

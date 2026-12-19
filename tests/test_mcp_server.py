@@ -283,8 +283,13 @@ def test_tool_paths_and_bind_files_are_confined_too(jail: Path) -> None:
 def test_relative_paths_resolve_against_the_first_root(jail: Path) -> None:
     server = _server(jail)
     reply = _ok(server, "pq_eval", path="query.pq", bind={"S": "data.csv"})
-    # A bound .csv loads as records under its header row, as `--bind` does.
-    assert reply["result"] == [{"a": "1", "b": "x"}, {"a": "2", "b": "y"}]
+    # `S` is a Csv.Document step, so the bound file is read as Csv.Document
+    # reads it, the way `--bind` does: no header promoted.
+    assert reply["result"] == [
+        {"Column1": "a", "Column2": "b"},
+        {"Column1": "1", "Column2": "x"},
+        {"Column1": "2", "Column2": "y"},
+    ]
 
 
 def test_a_glob_in_a_path_is_not_expanded(jail: Path) -> None:

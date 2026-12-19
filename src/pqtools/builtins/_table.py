@@ -22,6 +22,7 @@ from ._list import _row_equation_criteria_predicate
 from ._shared import (
     _MISSING_FIELD_ERROR,
     _MISSING_FIELD_IGNORE,
+    EmptyTable,
     EvalError,
     _arity,
     _column_selection,
@@ -88,10 +89,13 @@ def _table_row_count(args: list[Any], ctx: _Ctx) -> Any:
 
 def _table_column_names(args: list[Any], ctx: _Ctx) -> Any:
     # A table here carries no schema beyond its rows (spec: "a TABLE is a
-    # list of dicts"), so an empty table has no column names to report -
-    # not a guess, the necessary consequence of that data model.
+    # list of dicts"), so a plain empty list has no column names to report.
+    # An `EmptyTable` does: it is what the functions with a rule in
+    # `_columns.py` return when they know what the columns are.
     _arity("Table.ColumnNames", args, 1)
     table = _require_table(args[0])
+    if isinstance(table, EmptyTable):
+        return list(table.columns)
     return list(table[0].keys()) if table else []
 
 

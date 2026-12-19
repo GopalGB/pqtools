@@ -33,7 +33,7 @@ from typing import Any, NoReturn
 from . import containers
 from .builtins._shared import DeferredTable
 from .builtins._type import _MType
-from .containers import read_sections, split_shared
+from .containers import split_shared
 from .core import MQueryError, _snapshot
 from .evaluate import evaluate
 from .io import DENY_ALL, IOPolicy
@@ -434,7 +434,7 @@ def _discover(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     members: dict[str, str] = {}
     anonymous: dict[str, str] = {}
     if containers.is_container(path):
-        for section in read_sections(path):
+        for section in containers.named_sections(path):
             found = split_shared(section.source, section.container)
             if found:
                 for member_name, text in found.items():
@@ -513,7 +513,12 @@ class PqFile:
         find. The default stays `DENY_ALL`: reaching the network is the
         caller's decision to make explicitly, here as on the command line.
         """
-        return evaluate(self.source(name), bindings=bindings, io=io)
+        if name not in self._members:
+            return evaluate(self.source(name), bindings=bindings, io=io)
+        members = containers.members_in_scope([self._members], name)
+        return evaluate(
+            self.source(name), bindings=bindings, io=io, members=members, name=name
+        )
 
 
 def open(path: str | Path) -> PqFile:
