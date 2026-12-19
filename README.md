@@ -1087,11 +1087,18 @@ normally; `check` diagnostics and JSON output are labelled
 stays greppable across a batch of files. `pq eval` needs `--member NAME` to
 pick one `shared` query out of a container that holds more than one.
 
-A `.pbip` is the exception for now: `pq list`, `pq show` and `--member` look
-for the `shared` members of a section document, and a `.pbip` stores each
-query as a TMDL partition instead, so they do not see its queries. `check`,
-`parse` and `dependencies` cover every M source in the project, and `pq eval`
-runs a `.pbip` that holds exactly one.
+A `.pbip` project keeps its queries as TMDL text, one table to a file, and
+all of the above read it: each table's M partition (listed under the table's
+name, which is the name Power BI gives the query) and each named `expression`
+- the parameters, functions and queries that are not loaded. `pq list`,
+`pq show` and `--member` work on them as on a `.pbix`, one query can use
+another, and `pq check` does not mistake another query's name for an
+unresolved reference. Nothing is written to a `.pbip`.
+
+```bash
+pq list Sales.pbip
+pq eval Sales.pbip --member Orders --bind 'Staging!Source=orders.csv'
+```
 
 ```bash
 pq check report.pbix

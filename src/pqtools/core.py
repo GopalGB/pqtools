@@ -21,7 +21,7 @@ import textwrap
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -1099,7 +1099,15 @@ def replace_source(source: str, replacement: str) -> str:
     return replacement
 
 
-def check(source: str, file: str = "<string>") -> list[Diagnostic]:
+def check(
+    source: str, file: str = "<string>", known: Collection[str] = ()
+) -> list[Diagnostic]:
+    """Lint one M document.
+
+    `known` are names that resolve outside it - the other queries of a
+    project whose queries live in separate files. A reference to one of
+    them is not an unresolved reference (M005).
+    """
     try:
         parsed = parse(source)
     except ParseError as error:
@@ -1157,7 +1165,7 @@ def check(source: str, file: str = "<string>") -> list[Diagnostic]:
     ]
     for reference in references:
         name = str(reference["name"])
-        if name not in by_name and "." not in name:
+        if name not in by_name and "." not in name and name not in known:
             diagnostics.append(
                 Diagnostic(
                     file,

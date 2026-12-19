@@ -177,11 +177,10 @@ def _eval_source(file: Path, member: str | None) -> str:
 def _eval_target(file: Path, member: str | None) -> tuple[str, Mapping[str, str]]:
     """The source `eval` runs, and the other queries it may name."""
     if _is_container(file):
-        sections = containers.read_sections(file)
         if member is not None:
             split = [
                 containers.split_shared(section.source, section.container)
-                for section in sections
+                for section in containers.named_sections(file)
             ]
             for members in split:
                 if member in members:
@@ -190,6 +189,7 @@ def _eval_target(file: Path, member: str | None) -> tuple[str, Mapping[str, str]
                         containers.members_in_scope(split, member),
                     )
             raise MQueryError(f"no shared member named {member!r}")
+        sections = containers.read_sections(file)
         if len(sections) != 1:
             raise MQueryError(
                 f"{file}: eval on a container with multiple sections requires --member"
@@ -692,7 +692,7 @@ def _run_list(files: list[Path], args: argparse.Namespace) -> int:
     for path in files:
         try:
             if _is_container(path):
-                sections = containers.read_sections(path)
+                sections = containers.named_sections(path)
             else:
                 text = _source(path)
                 sections = [
@@ -805,14 +805,28 @@ def _clean_check_line(path: object) -> str:
 def _check_diagnostics(path: Path) -> list[Diagnostic]:
     if _is_container(path):
         sections = containers.read_sections(path)
+        known = _project_names(path)
         return [
             diagnostic
             for section in sections
             for diagnostic in check(
-                section.source, f"{section.container}!{section.path}"
+                section.source, f"{section.container}!{section.path}", known
             )
         ]
     return check(_source(path), str(path))
+
+
+def _project_names(path: Path) -> frozenset[str]:
+    """The query names of a .pbip, which keeps each query in its own file.
+
+    `check` sees one file at a time, so a query that used a parameter or
+    another table was warned about once per use: every such name was an
+    "unresolved reference". A .pbix needs none of this - its queries are one
+    document.
+    """
+    if path.suffix.lower() == ".pbip" or path.is_dir():
+        return frozenset(containers.pbip_queries(path))
+    return frozenset()
 
 
 def _parse_records(path: Path) -> list[dict[str, Any]]:
@@ -1677,13 +1691,7 @@ def main(argv: list[str] | None = None) -> int:
                 return _write_container_transform(args)
             sections = containers.read_sections(args.file)
             if args.command == "check":
-                diagnostics = [
-                    diagnostic
-                    for section in sections
-                    for diagnostic in check(
-                        section.source, f"{section.container}!{section.path}"
-                    )
-                ]
+                diagnostics = _check_diagnostics(args.file)
                 if args.json:
                     _print([item.as_dict() for item in diagnostics], True)
                 else:

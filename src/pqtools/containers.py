@@ -129,10 +129,6 @@ def _decode_xml(xml_bytes: bytes) -> tuple[str, str, int]:
     return xml_bytes.decode("utf-8", "replace"), "utf-8", 0
 
 
-_TMDL_SOURCE = re.compile(
-    r"source\s*=\s*\r?\n[ \t]*```\r?\n(.*?)\r?\n[ \t]*```",
-    re.DOTALL,
-)
 _OPENERS = {"LeftParenthesis", "LeftBracket", "LeftBrace"}
 _CLOSERS = {"RightParenthesis", "RightBracket", "RightBrace"}
 
@@ -381,9 +377,24 @@ def read_sections(path: Path) -> list[QuerySection]:
 def _read_pbip(path: Path) -> list[QuerySection]:
     root = path if path.is_dir() else path.parent
     sections: list[QuerySection] = []
+    for relative, file, text in _pbip_files(root):
+        if file.suffix.lower() == ".pq":
+            sections.append(QuerySection(relative, text, str(file), "pbip"))
+            continue
+        found = tmdl_queries(text)
+        for query in found:
+            # One query in the file: the file is its address, as it always
+            # was. Several: each needs its own, so the name is appended.
+            where = relative if len(found) == 1 else f"{relative}#{query.name}"
+            sections.append(QuerySection(where, query.source, str(file), "pbip"))
+    return sections
+
+
+def _pbip_files(root: Path) -> list[tuple[str, Path, str]]:
+    """Every readable ``.pq`` and ``.tmdl`` under `root`: (relative, path, text)."""
+    files: list[tuple[str, Path, str]] = []
     for file in sorted(root.rglob("*")):
-        suffix = file.suffix.lower()
-        if suffix not in (".pq", ".tmdl"):
+        if file.suffix.lower() not in (".pq", ".tmdl"):
             continue
         try:
             snapshot = core._snapshot(file)
@@ -394,14 +405,283 @@ def _read_pbip(path: Path) -> list[QuerySection]:
             relative = str(file.relative_to(root))
         except ValueError:
             relative = str(file)
-        if suffix == ".pq":
-            sections.append(QuerySection(relative, text, str(file), "pbip"))
+        files.append((relative, file, text))
+    return files
+
+
+# --------------------------------------------------------------------------
+# TMDL
+#
+# A Power BI project stores its model as TMDL text. The M in it sits in two
+# places: the `source` property of a table's `partition ... = m`, and the
+# default property of a top-level `expression` (a parameter, a function, a
+# query that is not loaded). Everything below follows
+# learn.microsoft.com/en-us/analysis-services/tmdl/tmdl-overview, and the
+# rule each function implements is quoted beside it.
+#
+# The reader this replaces looked for one shape only - `source =`, then a
+# line holding three backticks - which is not a shape that page describes.
+# It found nothing in a partition written the documented way, indented with
+# no backticks at all, and it never looked at `expression` objects.
+# --------------------------------------------------------------------------
+
+_FENCE = "```"
+
+
+@dataclass(frozen=True)
+class TmdlQuery:
+    """One M expression found in a TMDL document."""
+
+    kind: str  # "partition" or "expression"
+    table: str | None  # the table a partition belongs to
+    name: str  # the partition's, or the expression's, own name
+    source: str
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _tmdl_name(text: str) -> tuple[str, str]:
+    """An object name at the start of `text`, and what follows it.
+
+    "The TMDL object name must be enclosed in single quotes (') if it
+    includes any of the following characters: Dot (.), Equals (=), Colon (:),
+    Single Quote ('), Whitespace ( ). If an object name contains single
+    quotes ('), use two single quotes to escape it."
+    """
+    text = text.lstrip()
+    if not text.startswith("'"):
+        end = 0
+        while end < len(text) and not text[end].isspace() and text[end] != "=":
+            end += 1
+        return text[:end], text[end:]
+    name: list[str] = []
+    index = 1
+    while index < len(text):
+        if text[index] != "'":
+            name.append(text[index])
+            index += 1
+        elif text[index + 1 : index + 2] == "'":
+            name.append("'")
+            index += 2
+        else:
+            return "".join(name), text[index + 1 :]
+    raise ContainerError(f"TMDL: unterminated quoted name: {text}")
+
+
+def _tmdl_expression(
+    lines: list[str], at: int, after_equals: str, boundary: int
+) -> tuple[str, int]:
+    """The expression that starts on line `at`, and the line after it.
+
+    `after_equals` is what follows the `=` on that line; `boundary` is the
+    indentation a multi-line expression must sit at or beyond.
+
+    Three forms, each from the page's "Expressions" section:
+
+    - on the same line as the `=`;
+    - on the following lines: "Multi-line expressions must be indented one
+      level deeper to the parent object properties and the entire expression
+      must be within that indentation level. All outer indentation
+      whitespaces are stripped beyond the indented level of the parent
+      object. Vertical whitespaces (blank lines without whitespaces) are
+      allowed and are considered part of the expression. Trailing blank
+      lines and whitespaces are removed.";
+    - between backticks: "read verbatim including indentation, blank lines
+      and whitespaces. The delimiter should be applied immediately following
+      the equal sign (=) ... The end delimiter determines the expression
+      left boundary".
+    """
+    after = after_equals.strip()
+    if after == _FENCE:
+        end = at + 1
+        while end < len(lines) and lines[end].strip() != _FENCE:
+            end += 1
+        if end == len(lines):
+            raise ContainerError("TMDL: an expression opened with ``` is not closed")
+        left = _indent(lines[end])
+        body = [_strip_indent(line, left) for line in lines[at + 1 : end]]
+        return "\n".join(body), end + 1
+    if after:
+        return after, at + 1
+    end = at + 1
+    while end < len(lines) and (
+        not lines[end].strip() or _indent(lines[end]) >= boundary
+    ):
+        end += 1
+    body = [_strip_indent(line, boundary) for line in lines[at + 1 : end]]
+    while body and not body[-1].strip():
+        body.pop()
+    if len(body) >= 2 and body[0].strip() == _FENCE and body[-1].strip() == _FENCE:
+        # Backticks on a line of their own, under `source =`. Not a form the
+        # page gives, but the one this reader accepted before it could read
+        # anything else, so files written for it keep working.
+        left = _indent(body[-1])
+        body = [_strip_indent(line, left) for line in body[1:-1]]
+    return "\n".join(body).rstrip(), end
+
+
+def _strip_indent(line: str, width: int) -> str:
+    """`line` without its first `width` characters, where those are indentation."""
+    return line[min(width, _indent(line)) :]
+
+
+def tmdl_queries(text: str) -> list[TmdlQuery]:
+    """Every M expression in one TMDL document, in the order written.
+
+    Structure is by indentation - "TMDL uses strict whitespace indentation
+    rules for denoting structure of the TOM hierarchy" - so a `table` or an
+    `expression` is a declaration only at the left margin, and a `partition`
+    only one level in from its table. A line of DAX or M that happens to
+    begin with one of those words sits deeper, inside an expression, and is
+    not read as one. One level is whatever this document's shallowest
+    indented line uses; the page's default is a single tab.
+    """
+    lines = text.splitlines()
+    depths = [_indent(line) for line in lines if line.strip() and _indent(line)]
+    unit = min(depths) if depths else 1
+    found: list[TmdlQuery] = []
+    table: str | None = None
+    at = 0
+    while at < len(lines):
+        line = lines[at]
+        stripped = line.strip()
+        depth = _indent(line)
+        keyword, _, rest = stripped.partition(" ")
+        if stripped.endswith(_FENCE) and "=" in stripped and stripped != _FENCE:
+            # Any fenced expression - a measure's DAX as much as a
+            # partition's M - is opaque: "TMDL indentation rules aren't
+            # applied" inside it, so nothing in it is a declaration.
+            is_ours = keyword == "expression" and depth == 0
+            if not is_ours:
+                at += 1
+                while at < len(lines) and lines[at].strip() != _FENCE:
+                    at += 1
+                at += 1
+                continue
+        if depth == 0 and stripped:
+            table = None
+        if depth == 0 and keyword == "table":
+            table, _ = _tmdl_name(rest)
+        elif depth == 0 and keyword == "expression":
+            name, tail = _tmdl_name(rest)
+            if tail.lstrip().startswith("="):
+                # An object's own expression sits two levels in: one for its
+                # properties, one more for "one level deeper".
+                source, at = _tmdl_expression(lines, at, tail.lstrip()[1:], 2 * unit)
+                found.append(TmdlQuery("expression", None, name, source))
+                continue
+        elif depth == unit and keyword == "partition" and table is not None:
+            name, tail = _tmdl_name(rest)
+            if tail.replace(" ", "").replace("\t", "") == "=m":
+                at = _tmdl_partition(lines, at, depth, unit, table, name, found)
+                continue
+        at += 1
+    return found
+
+
+def _tmdl_partition(
+    lines: list[str],
+    at: int,
+    depth: int,
+    unit: int,
+    table: str,
+    name: str,
+    found: list[TmdlQuery],
+) -> int:
+    """Read the `source` of the M partition declared on line `at`."""
+    at += 1
+    while at < len(lines):
+        line = lines[at]
+        stripped = line.strip()
+        if stripped and _indent(line) <= depth:
+            break
+        key, equals, value = stripped.partition("=")
+        if _indent(line) == depth + unit and equals and key.strip() == "source":
+            source, at = _tmdl_expression(lines, at, value, depth + 2 * unit)
+            found.append(TmdlQuery("partition", table, name, source))
             continue
-        matches = _TMDL_SOURCE.findall(text)
-        if len(matches) != 1:
-            continue  # none, or ambiguous - never invent a section
-        sections.append(QuerySection(relative, matches[0], str(file), "pbip"))
-    return sections
+        at += 1
+    return at
+
+
+def _m_identifier(name: str) -> str:
+    """`name` as an M quoted identifier, whatever characters it holds."""
+    return '#"' + name.replace("#(", "#(#)(").replace('"', '""') + '"'
+
+
+def pbip_queries(path: Path) -> dict[str, str]:
+    """The queries of a Power BI project, by the name Power Query has for each.
+
+    A named `expression` keeps its name. A table's M partition is the query
+    Power BI Desktop shows under the TABLE's name - that is the name other
+    queries use for it - so a table with one M partition is listed by the
+    table's name. A table with several has no single query, and each
+    partition is listed by its own name.
+
+    Two queries that would get the same name are refused rather than one
+    silently standing for both.
+    """
+    root = path if path.is_dir() else path.parent
+    partitions: dict[str, list[TmdlQuery]] = {}
+    named: list[tuple[str, str, str]] = []
+    for relative, file, text in _pbip_files(root):
+        if file.suffix.lower() != ".tmdl":
+            continue
+        for query in tmdl_queries(text):
+            if query.table is None:
+                named.append((query.name, query.source, relative))
+            else:
+                partitions.setdefault(query.table, []).append(query)
+    queries: dict[str, str] = {}
+    origin: dict[str, str] = {}
+
+    def add(name: str, source: str, where: str) -> None:
+        if name in queries:
+            raise ContainerError(
+                f"{path.name}: two queries are named {name!r} "
+                f"({origin[name]} and {where})"
+            )
+        queries[name], origin[name] = source, where
+
+    for name, source, where in named:
+        add(name, source, where)
+    for table, found in partitions.items():
+        for query in found:
+            label = table if len(found) == 1 else query.name
+            add(label, query.source, f"table {table}")
+    return queries
+
+
+def named_sections(path: Path) -> list[QuerySection]:
+    """`read_sections`, for the verbs that work by query name.
+
+    The same list for a .pbix or an .xlsx. For a .pbip the TMDL queries come
+    back as ONE section document, each a `shared` member under the name
+    `pbip_queries` gives it - so `list`, `show` and `--member` treat a
+    project exactly as they treat the Section1.m inside a .pbix, and one
+    query can use another.
+    """
+    suffix = path.suffix.lower()
+    if suffix in _CONTAINER_SUFFIXES or not (suffix == ".pbip" or path.is_dir()):
+        return read_sections(path)
+    root = path if path.is_dir() else path.parent
+    loose = [
+        QuerySection(relative, text, str(file), "pbip")
+        for relative, file, text in _pbip_files(root)
+        if file.suffix.lower() == ".pq"
+    ]
+    queries = pbip_queries(path)
+    if not queries:
+        return loose
+    # The `;` on a line of its own: an expression may end in a `//` comment.
+    members = "".join(
+        f"shared {_m_identifier(name)} =\n{source}\n;\n\n"
+        for name, source in queries.items()
+    )
+    document = "section Section1;\n\n" + members
+    return [QuerySection("definition", document, str(path), "pbip"), *loose]
 
 
 @dataclass(frozen=True, init=False)

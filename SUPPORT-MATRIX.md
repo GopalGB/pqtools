@@ -267,7 +267,6 @@ read. Not covered:
 - A member whose name is also a library function's hides the function for the
   queries of that file. The specification puts both in one global environment
   and does not say which wins.
-- `.pbip` projects (below).
 
 ## Tool-level gaps, named
 
@@ -295,10 +294,14 @@ format from a service this package cannot test against offline, and a decode
 that is subtly wrong produces plausible rows, which is the one failure this
 package promises not to have.
 
-**`.pbip` / TMDL.** `.pbip` projects are readable by `check`, `parse`,
-`dependencies` and an `eval` of a project that holds one query. `list`, `show`
-and `--member` do not see a `.pbip`'s queries yet: they look for the `shared`
-members of a section document, and TMDL stores each query as a partition.
+**`.pbip` / TMDL.** Every verb that reads a `.pbix` reads a `.pbip`: the M in
+each table's `partition ... = m` and in each top-level `expression`, in the
+three forms Microsoft's TMDL overview gives (on the `=` line, indented on the
+lines after it, or between backticks). A table with one M partition is listed
+under the table's name; a table with several lists each partition under its
+own; two queries that would share a name are refused. Not read: calculated
+and entity partitions (they hold DAX, or nothing), and a `.tmdl` file that is
+not valid UTF-8 or cannot be opened, which is passed over.
 Writing to a `.pbip` raises `SafeWriteError`. TMDL round-trip fidelity - preserving everything the
 format carries that this package does not model - is a separate piece of work,
 and a partial write to a project file is a corrupted project.

@@ -40,6 +40,16 @@ which was tagged but never published, plus:
   whole other query, and `Query!Step` is a step of another query. Before
   this, any query that named another failed with "unknown identifier". Also
   in `pq_eval` (`member`) and `pqtools.open(FILE).eval(NAME)`.
+- **A `.pbip` project is read the way Microsoft documents TMDL.** `pq list`,
+  `pq show`, `pq eval --member` and the MCP tools now see a project's
+  queries: each table's M partition, under the table's name, and each named
+  `expression` (parameters, functions, queries that are not loaded). The
+  reader before this matched one layout - `source =`, then a line of three
+  backticks - that the TMDL overview does not show; it found nothing in a
+  partition written the documented way, never read `expression` objects,
+  and skipped any file holding two partitions without saying so.
+  `pq check` on a project no longer reports another query's name as an
+  unresolved reference (`check(..., known=)` from Python).
 - A whole query written `value meta [...]` - every Power BI parameter - runs
   for its value. `meta` is still refused elsewhere, and once such a record
   has been dropped `Value.Metadata` refuses instead of answering "none".

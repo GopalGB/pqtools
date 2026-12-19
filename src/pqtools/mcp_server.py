@@ -272,9 +272,9 @@ class Server:
                         "List every Power Query query stored in a .pbix, .pbit "
                         "or .xlsx file (or a section document) without opening "
                         "Power BI or Excel. Each name works as `member` for "
-                        "pq_show_query and pq_eval. A .pbip project's queries "
-                        "are not listed yet: pq_check and pq_dependencies take "
-                        "a .pbip path directly."
+                        "pq_show_query and pq_eval. A .pbip project works "
+                        "too: its tables' M partitions and its named "
+                        "expressions are read from the TMDL files."
                     ),
                     "inputSchema": _schema({"path": _PATH}, ["path"]),
                     "annotations": _annotations(),
@@ -475,7 +475,7 @@ class Server:
             "- To test a query, call pq_eval. Queries from Power BI usually read "
             "a path from the author's machine; `bind` that step (usually "
             "`Source`) to a local .csv/.json file instead.\n"
-            "- For a .pbix/.pbit/.xlsx file: pq_list_queries, then "
+            "- For a .pbix/.pbit/.xlsx file or a .pbip project: pq_list_queries, then "
             "pq_show_query or pq_eval with `member`.\n"
             "- Unsure whether a function is supported? pq_explain.\n"
             "pqtools never approximates: an unsupported construct is a typed "

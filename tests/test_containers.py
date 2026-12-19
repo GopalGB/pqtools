@@ -563,7 +563,11 @@ def test_read_sections_pbip_finds_pq_files_and_fenced_tmdl_source(tmp_path: Path
     assert all(section.kind == "pbip" for section in sections)
 
 
-def test_read_sections_pbip_skips_ambiguous_tmdl_file(tmp_path: Path):
+def test_read_sections_pbip_reads_every_partition_of_a_file(tmp_path: Path):
+    # Two partitions in one file used to be "ambiguous" and the file was
+    # skipped - both queries missing from the result, with nothing to say
+    # so. Each partition has a name; each is read, under an address that
+    # carries it.
     model_dir = tmp_path / "Proj.SemanticModel" / "definition" / "tables"
     model_dir.mkdir(parents=True)
     tmdl = model_dir / "TwoPartitions.tmdl"
@@ -575,7 +579,11 @@ def test_read_sections_pbip_skips_ambiguous_tmdl_file(tmp_path: Path):
         "\t\tsource =\n\t\t\t```\n\t\t\tlet Y = 2 in Y\n\t\t\t```\n"
     )
     sections = read_sections(tmp_path)
-    assert sections == []
+    relative = str(tmdl.relative_to(tmp_path))
+    assert [(section.path, section.source) for section in sections] == [
+        (f"{relative}#A", "let X = 1 in X"),
+        (f"{relative}#B", "let Y = 2 in Y"),
+    ]
 
 
 def test_read_sections_pbip_directory_with_nothing_found_returns_empty(tmp_path: Path):

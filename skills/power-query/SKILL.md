@@ -1,6 +1,6 @@
 ---
 name: power-query
-description: Write, run, lint, format and debug Power Query M - the language of Power BI, Excel Get & Transform and Microsoft Fabric dataflows - with pqtools, instead of guessing. Use when the user shares M code or a .pq/.m file, asks about an Advanced Editor query, wants to test or fix a transformation, or wants to see or check the queries inside a .pbix, .pbit or .xlsx file, or lint a .pbip project.
+description: Write, run, lint, format and debug Power Query M - the language of Power BI, Excel Get & Transform and Microsoft Fabric dataflows - with pqtools, instead of guessing. Use when the user shares M code or a .pq/.m file, asks about an Advanced Editor query, wants to test or fix a transformation, or wants to see, check or run the queries inside a .pbix, .pbit or .xlsx file or a .pbip project.
 ---
 
 # Power Query M with pqtools
@@ -43,7 +43,7 @@ With the pqtools MCP server connected, call the tools. Otherwise run the CLI
    becomes its table, named by the header row, every value text.
 4. **`pq_format`**, then show the user the formatted query and the result.
 
-For a .pbix/.xlsx: `pq_list_queries` first, then `pq_show_query` or `pq_eval`
+For a .pbix/.xlsx or a .pbip project: `pq_list_queries` first, then `pq_show_query` or `pq_eval`
 with `member` set to a listed name. A query may use the file's other queries
 (parameters, functions, staging queries); they run only if it does. To feed
 data into one of those, name its step as `"Staging!Source"` in `bind`; to
